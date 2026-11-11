@@ -13,16 +13,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 // ══════════════════════════════════════════════════════════════════════
-// JUSTIFICACIÓN ARQUITECTÓNICA:
-// PatientsViewModel gestiona la lista de pacientes del usuario activo.
-//
-// FIX Row-Level Security: ownerPeerId se establece una sola vez en
-// init() y se usa en todas las queries para filtrar exclusivamente
-// los pacientes que pertenecen al usuario logueado. Sin esto, un
-// médico vería los pacientes de otro médico en el mismo dispositivo.
-//
-// init() se llama desde AppNavigation justo después de viewModel(),
-// pasando dashboardViewModel.currentOwnerPeerId.
+// Lista de pacientes del cuidador, con búsqueda y filtro de favoritos.
+// init() recibe el PeerId del usuario (ownerPeerId), que filtra todas las
+// consultas. Vincular y desvincular necesitan red y los hace DashboardViewModel.
 // ══════════════════════════════════════════════════════════════════════
 
 data class PatientsUiState(
@@ -35,7 +28,7 @@ data class PatientsUiState(
 
 class PatientsViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val dbHelper = AppDatabaseHelper(application)
+    private val dbHelper get() = AppDatabaseHelper.get(getApplication())
 
     private val _uiState = MutableStateFlow(PatientsUiState())
     val uiState: StateFlow<PatientsUiState> = _uiState.asStateFlow()
@@ -66,7 +59,7 @@ class PatientsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.value = _uiState.value.copy(isLoading = true)
             try {
-                val patients = dbHelper.obtenerPacientesClinico(ownerPeerId)
+                val patients = dbHelper.obtenerPacientes(ownerPeerId)
                 allPatients  = patients
                 applyFilters()
                 Log.d(TAG, "Cargados ${patients.size} pacientes para owner=$ownerPeerId")
@@ -109,14 +102,11 @@ class PatientsViewModel(application: Application) : AndroidViewModel(application
     fun toggleFavorite(patientId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                dbHelper.toggleFavoritoPaciente(patientId)
+                dbHelper.alternarFavorito(patientId)
                 loadPatients()
             } catch (e: Exception) {
                 Log.e(TAG, "Error toggle favorito: ${e.message}")
             }
         }
     }
-
-    // Vincular y desvincular necesitan red (código QR, ACK firmado, revocación
-    // en el paciente): los ejecuta DashboardViewModel, que tiene el nodo P2P.
 }

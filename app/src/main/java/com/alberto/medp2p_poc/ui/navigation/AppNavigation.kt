@@ -50,7 +50,7 @@ private object NavColors {
 sealed class ProfessionalRoute(
     val route: String, val title: String, val icon: ImageVector
 ) {
-    object Home     : ProfessionalRoute("home",     "Dashboard", Icons.Outlined.Home)
+    object Home     : ProfessionalRoute("home",     "Inicio", Icons.Outlined.Home)
     object Patients : ProfessionalRoute("patients", "Pacientes", Icons.Outlined.People)
 }
 
@@ -60,7 +60,8 @@ fun ClinicalAppNavigation(
     userRole: UserRole,
     userName: String,
     dashboardViewModel: DashboardViewModel,
-    onCerrarSesion: () -> Unit
+    onCerrarSesion: () -> Unit,
+    onCuentaEliminada: () -> Unit
 ) {
     val navController = rememberNavController()
 
@@ -82,7 +83,7 @@ fun ClinicalAppNavigation(
         val hora = { t: Long -> java.text.SimpleDateFormat("dd/MM HH:mm", java.util.Locale.getDefault()).format(java.util.Date(t)) }
         AlertDialog(
             onDismissRequest = { dosisYaRegistrada = null },
-            title = { Text("Esta dosis ya está registrada", fontWeight = FontWeight.Bold, color = Color(0xFFDC3545)) },
+            title = { Text("Esta dosis ya está registrada", fontWeight = FontWeight.Bold, color = Color(0xFFC62828)) },
             text = {
                 Text("La dosis de ${d.alerta.pauta.medicacion} de las ${hora(d.alerta.dosisProgramada)} ya la " +
                     "registró ${d.quien} el ${hora(d.cuando)}.\n\nVolver a darla puede suponer una sobredosis. " +
@@ -93,7 +94,7 @@ fun ClinicalAppNavigation(
                 TextButton(onClick = {
                     dashboardViewModel.registrarSuministro(d.alerta, d.temperatura, d.sintomas, d.notas, forzar = true)
                     dosisYaRegistrada = null
-                }) { Text("Registrar igualmente", color = Color(0xFFDC3545)) }
+                }) { Text("Registrar igualmente", color = Color(0xFFC62828)) }
             },
             dismissButton = {
                 Button(onClick = { dosisYaRegistrada = null }) { Text("No registrar") }
@@ -109,10 +110,7 @@ fun ClinicalAppNavigation(
         .mapNotNull { it.firstOrNull()?.uppercase() }
         .joinToString("")
 
-    // ── FIX FALLO 1: cargar Bitmap de la foto de perfil reactivamente ──
-    // dashboardData.photoUri es la ruta absoluta en filesDir, estable
-    // entre sesiones. Se recarga con remember(photoUri) cada vez que
-    // el usuario guarda una nueva foto en ProfileScreen.
+    // Foto de perfil (ruta en filesDir); se recarga al guardar una nueva en ProfileScreen
     val profileBitmap = remember(dashboardData.photoUri) {
         if (dashboardData.photoUri.isNotBlank()) {
             try { BitmapFactory.decodeFile(dashboardData.photoUri) } catch (e: Exception) { null }
@@ -137,7 +135,7 @@ fun ClinicalAppNavigation(
                             .size(38.dp)
                             .clip(CircleShape)
                             .background(NavColors.PrimaryBlue)
-                            .clickable {
+                            .clickable(onClickLabel = "Abrir mi perfil") {
                                 navController.navigate("profile_edit") { launchSingleTop = true }
                             },
                         contentAlignment = Alignment.Center
@@ -161,15 +159,6 @@ fun ClinicalAppNavigation(
                         }
                     }
                 },
-                // actions = {
-                //    IconButton(onClick = onCerrarSesion) {
-                //       Icon(
-                //           imageVector        = Icons.Outlined.ExitToApp,
-                //           contentDescription = "Cerrar Sesion",
-                //          tint               = MaterialTheme.colorScheme.error
-                //       )
-                //   }
-                // },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = NavColors.SurfaceWhite)
             )
         },
@@ -177,7 +166,7 @@ fun ClinicalAppNavigation(
     ) { innerPadding ->
         NavHost(
             navController    = navController,
-            startDestination = if (userRole == UserRole.PROFESSIONAL) "home" else "patient_home",
+            startDestination = if (userRole == UserRole.CUIDADOR) "home" else "patient_home",
             modifier         = Modifier.padding(innerPadding)
         ) {
             composable("home") {
@@ -230,12 +219,6 @@ fun ClinicalAppNavigation(
                 val peerId          = backStackEntry.arguments?.getString("peerId") ?: ""
                 val detailViewModel: PatientDetailViewModel = viewModel()
 
-                LaunchedEffect(peerId) {
-                    val ownerPeerId = dashboardViewModel.currentOwnerPeerId
-                    detailViewModel.loadPatientDetail(peerId, ownerPeerId)
-                    detailViewModel.observeIncomingMessages(dashboardViewModel, peerId)
-                }
-
                 PantallaDetallePaciente(
                     peerId             = peerId,
                     viewModel          = detailViewModel,
@@ -257,7 +240,9 @@ fun ClinicalAppNavigation(
             composable("profile_edit") {
                 ProfileScreen(
                     dashboardViewModel = dashboardViewModel,
-                    onBack             = { navController.popBackStack() }
+                    onBack             = { navController.popBackStack() },
+                    onCerrarSesion     = onCerrarSesion,
+                    onCuentaEliminada  = onCuentaEliminada
                 )
             }
         }

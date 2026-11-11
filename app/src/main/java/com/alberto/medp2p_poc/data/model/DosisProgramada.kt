@@ -17,7 +17,7 @@ object DosisProgramada {
     private const val HORA_MS = 3_600_000L
     private const val TOLERANCIA_MAX_MS = HORA_MS
 
-    fun intervaloMs(pauta: PautaMedicaV2): Long = pauta.intervaloHoras.coerceAtLeast(1) * HORA_MS
+    fun intervaloMs(pauta: Pauta): Long = pauta.intervaloHoras.coerceAtLeast(1) * HORA_MS
 
     private fun toleranciaMs(intervaloMs: Long): Long = minOf(TOLERANCIA_MAX_MS, intervaloMs / 4)
 
@@ -25,26 +25,40 @@ object DosisProgramada {
      * Hora prevista de la dosis que corresponde al instante [t], o null si
      * en ese momento la pauta no está vigente.
      */
-    fun actual(pauta: PautaMedicaV2, t: Long): Long? {
+    fun actual(pauta: Pauta, t: Long): Long? {
         val intervalo = intervaloMs(pauta)
         val desplazado = t - pauta.fechaInicio + toleranciaMs(intervalo)
         if (desplazado < 0 || t > pauta.fechaFin) return null
         val dosis = pauta.fechaInicio + Math.floorDiv(desplazado, intervalo) * intervalo
         return if (dosis > pauta.fechaFin) null else dosis
     }
+
+    /** Horas previstas de las dosis de la pauta en el intervalo [desde, hasta]. */
+    fun entre(pauta: Pauta, desde: Long, hasta: Long): List<Long> {
+        val intervalo = intervaloMs(pauta)
+        val inicio = maxOf(desde, pauta.fechaInicio)
+        val fin = minOf(hasta, pauta.fechaFin)
+        if (inicio > fin) return emptyList()
+        var k = Math.floorDiv(inicio - pauta.fechaInicio + intervalo - 1, intervalo)
+        val dosis = mutableListOf<Long>()
+        while (true) {
+            val t = pauta.fechaInicio + k * intervalo
+            if (t > fin) break
+            dosis += t
+            k++
+        }
+        return dosis
+    }
 }
 
 /** Dosis prevista pendiente de administrar (una alerta del panel). */
-data class AlertaDosis(val pauta: PautaMedicaV2, val dosisProgramada: Long)
+data class AlertaDosis(val pauta: Pauta, val dosisProgramada: Long)
 
 /** Misma dosis prevista registrada más de una vez: posible sobredosificación. */
 data class ConflictoDosis(
     val pautaId: String,
-    val patientPeerId: String,
+    val pacientePeerId: String,
     val medicacion: String,
     val dosisProgramada: Long,
     val veces: Int
 )
-
-/** Primera toma ya registrada para una dosis prevista (para avisar antes de registrar otra). */
-data class TomaExistente(val administradoPorPeerId: String, val administradoPorNombre: String, val timestamp: Long)

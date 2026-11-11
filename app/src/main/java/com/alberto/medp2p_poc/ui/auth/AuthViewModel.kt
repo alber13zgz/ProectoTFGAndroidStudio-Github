@@ -5,10 +5,11 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.alberto.medp2p_poc.data.db.AppDatabaseHelper
-import com.alberto.medp2p_poc.data.model.AuthProfile
+import com.alberto.medp2p_poc.data.medidas.RegistroMedidas
 import com.alberto.medp2p_poc.data.model.UserRole
 import com.alberto.medp2p_poc.data.model.UserSession
-import com.alberto.medp2p_poc.data.security.KeyVaultManager
+import com.alberto.medp2p_poc.data.security.CajaFuerte
+import com.alberto.medp2p_poc.notificaciones.Recordatorios
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,194 +18,136 @@ import kotlinx.coroutines.launch
 
 sealed class AuthUiState {
     object CheckingLocalProfile : AuthUiState()
-    object ShowRegistration : AuthUiState()
+    /** [versionAnteriorBorrada]: se borraron datos de una versión incompatible de la app. */
+    data class ShowRegistration(val versionAnteriorBorrada: Boolean = false) : AuthUiState()
     data class ShowLogin(val displayName: String) : AuthUiState()
     data class Processing(val message: String) : AuthUiState()
     data class Authenticated(val session: UserSession) : AuthUiState()
     data class Error(val userMessage: String, val previousState: AuthUiState) : AuthUiState()
 }
 
+// ══════════════════════════════════════════════════════════════════════
+// Registro, inicio y cierre de sesión. No se guarda ningún hash de la
+// contraseña: la contraseña deriva la clave que abre la caja fuerte
+// (CajaFuerte), así que es correcta si y solo si la caja se abre.
+// ══════════════════════════════════════════════════════════════════════
 class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow<AuthUiState>(AuthUiState.CheckingLocalProfile)
     val uiState: StateFlow<AuthUiState> = _uiState.asStateFlow()
 
-    var activeSession: UserSession? = null
-        private set
-
-    private val keyVault = KeyVaultManager(application)
-    private val dbHelper  = AppDatabaseHelper(application)
+    private val app get() = getApplication<Application>()
 
     companion object {
         private const val TAG = "P2P_AUTH"
-        private const val MIN_PASSWORD_LENGTH = 6
+        private const val MIN_PASSWORD_LENGTH = 8
     }
 
-    init { checkExistingProfile() }
+    init { comprobarPerfil() }
 
-    private fun checkExistingProfile() {
+    private fun comprobarPerfil() {
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val profile = dbHelper.getAuthProfile()
-                if (profile != null) {
-                    _uiState.value = AuthUiState.ShowLogin(profile.displayName)
-                } else {
-                    _uiState.value = AuthUiState.ShowRegistration
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error comprobando perfil: ${e.message}")
-                _uiState.value = AuthUiState.ShowRegistration
-            }
+            val borrada = CajaFuerte.limpiarVersionAnterior(app)
+            val perfil = CajaFuerte.perfil(app)
+            _uiState.value = if (perfil != null) AuthUiState.ShowLogin(perfil.nombre)
+                             else AuthUiState.ShowRegistration(borrada)
         }
     }
 
     fun register(displayName: String, password: String, role: UserRole) {
         if (_uiState.value is AuthUiState.Processing) return
-        val validationError = validateInputs(displayName, password)
-        if (validationError != null) {
-            _uiState.value = AuthUiState.Error(validationError, AuthUiState.ShowRegistration)
+        val anterior = _uiState.value as? AuthUiState.ShowRegistration ?: AuthUiState.ShowRegistration()
+        validar(displayName, password)?.let {
+            _uiState.value = AuthUiState.Error(it, anterior)
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.value = AuthUiState.Processing("Creando tu identidad segura…")
+            val clave = password.toCharArray()
             try {
-                val identity     = keyVault.generateAndStoreIdentity()
-                val salt         = keyVault.generateSalt()
-                val passwordHash = keyVault.hashPassword(password, salt)
-                val now          = System.currentTimeMillis()
-
-                val profile = AuthProfile(
-                    peerId       = identity.peerId,
-                    displayName  = displayName.trim(),
-                    role         = role,
-                    passwordHash = passwordHash,
-                    passwordSalt = salt,
-                    lastLoginAt  = now
-                )
-                dbHelper.insertAuthProfile(profile)
-
-                val session = UserSession(
-                    peerId      = identity.peerId,
-                    displayName = displayName.trim(),
-                    role        = role,
-                    lastLoginAt = now
-                )
-                activeSession  = session
-                Log.d(TAG, "✅ Registro completado. PeerId=${identity.peerId}")
-                _uiState.value = AuthUiState.Authenticated(session)
-
+                // Por si quedaban restos de una cuenta anterior
+                AppDatabaseHelper.borrar(app)
+                val perfil = CajaFuerte.crear(app, displayName.trim(), role, clave)
+                AppDatabaseHelper.get(app).insertarPerfil(perfil.peerId, perfil.nombre, perfil.rol.name)
+                Log.d(TAG, "✅ Registro completado. PeerId=${perfil.peerId}")
+                _uiState.value = AuthUiState.Authenticated(UserSession(perfil.peerId, perfil.nombre, perfil.rol))
             } catch (e: Exception) {
                 Log.e(TAG, "❌ Error en registro: ${e.stackTraceToString()}")
-                keyVault.clearVault()
-                _uiState.value = AuthUiState.Error(
-                    "No se pudo crear tu perfil. Inténtalo de nuevo.",
-                    AuthUiState.ShowRegistration
-                )
+                CajaFuerte.borrar(app)
+                AppDatabaseHelper.borrar(app)
+                _uiState.value = AuthUiState.Error("No se pudo crear tu perfil. Inténtalo de nuevo.", anterior)
+            } finally {
+                clave.fill('\u0000')
             }
         }
     }
 
     fun login(password: String) {
         if (_uiState.value is AuthUiState.Processing) return
-        val currentState = _uiState.value
-        val loginName    = (currentState as? AuthUiState.ShowLogin)?.displayName ?: ""
-
+        val actual = _uiState.value
         if (password.isBlank()) {
-            _uiState.value = AuthUiState.Error("Introduce tu contraseña.", currentState)
+            _uiState.value = AuthUiState.Error("Introduce tu contraseña.", actual)
             return
         }
-
         viewModelScope.launch(Dispatchers.IO) {
-            _uiState.value = AuthUiState.Processing("Verificando credenciales…")
+            _uiState.value = AuthUiState.Processing("Verificando la contraseña…")
+            val clave = password.toCharArray()
             try {
-                val profile = dbHelper.getAuthProfile()
-                if (profile == null) {
-                    _uiState.value = AuthUiState.Error(
-                        "No se encontró ningún perfil. Registra uno nuevo.",
-                        AuthUiState.ShowRegistration
-                    )
+                val perfil = CajaFuerte.perfil(app)
+                if (perfil == null) {
+                    _uiState.value = AuthUiState.Error("No se encontró ningún perfil. Registra uno nuevo.",
+                        AuthUiState.ShowRegistration())
                     return@launch
                 }
-
-                val isValid = keyVault.verifyPassword(
-                    inputPassword = password,
-                    storedHash    = profile.passwordHash,
-                    storedSalt    = profile.passwordSalt
-                )
-                if (!isValid) {
-                    _uiState.value = AuthUiState.Error(
-                        "Contraseña incorrecta. Inténtalo de nuevo.",
-                        AuthUiState.ShowLogin(profile.displayName)
-                    )
+                if (!CajaFuerte.desbloquear(app, clave)) {
+                    _uiState.value = AuthUiState.Error("Contraseña incorrecta. Inténtalo de nuevo.",
+                        AuthUiState.ShowLogin(perfil.nombre))
                     return@launch
                 }
-
-                if (!keyVault.hasStoredIdentity()) {
-                    _uiState.value = AuthUiState.Error(
-                        "Las claves de seguridad fueron borradas. Necesitas registrarte de nuevo.",
-                        AuthUiState.ShowRegistration
-                    )
-                    return@launch
-                }
-
-                // ── FIX FALLO 1: escribir lastLoginAt en cada login ────
-                // Este timestamp se muestra en la UI inmediatamente,
-                // independientemente de si el relay P2P está disponible.
-                val now = System.currentTimeMillis()
-                dbHelper.actualizarUltimoLogin(profile.peerId)
-
+                val db = AppDatabaseHelper.get(app)
+                val local = db.obtenerPerfil(perfil.peerId)
+                db.actualizarUltimoAcceso(perfil.peerId)
                 val session = UserSession(
-                    peerId      = profile.peerId,
-                    displayName = profile.displayName,
-                    role        = profile.role,
-                    photoUri    = profile.photoUri,
-                    lastLoginAt = now
+                    peerId      = perfil.peerId,
+                    displayName = local?.nombre ?: perfil.nombre,
+                    role        = perfil.rol,
+                    photoUri    = local?.fotoUri.orEmpty(),
+                    lastLoginAt = local?.ultimoAcceso?.takeIf { it > 0 } ?: System.currentTimeMillis()
                 )
-                activeSession  = session
-                Log.d(TAG, "✅ Login exitoso: ${profile.displayName}")
+                Log.d(TAG, "✅ Sesión iniciada: ${session.displayName}")
                 _uiState.value = AuthUiState.Authenticated(session)
-
             } catch (e: Exception) {
                 Log.e(TAG, "❌ Error en login: ${e.message}")
-                _uiState.value = AuthUiState.Error(
-                    "Error al verificar las credenciales.",
-                    AuthUiState.ShowLogin(loginName)
-                )
+                CajaFuerte.bloquear()
+                _uiState.value = AuthUiState.Error("Error al abrir tus datos.", actual)
+            } finally {
+                clave.fill('\u0000')
             }
         }
     }
 
-    // ══════════════════════════════════════════════════════════════
-    // logout(): cierra sesión SIN borrar datos.
-    //
-    // FIX FALLO 5 (Row-Level Security):
-    // Ya NO borramos datos en logout. Cada query filtra por ownerPeerId.
-    // Los datos del Médico A son invisibles para el Médico B porque
-    // todas las queries usan WHERE ownerPeerId = currentUser.peerId.
-    // Borrar datos en logout destruiría los datos propios del usuario
-    // si vuelve a iniciar sesión en el mismo dispositivo.
-    // ══════════════════════════════════════════════════════════════
+    /** Cierra la sesión sin borrar nada: las claves dejan de estar en memoria. */
     fun logout() {
-        activeSession = null
-        checkExistingProfile()
-        Log.d(TAG, "Sesion cerrada. Datos conservados (filtrados por ownerPeerId).")
+        CajaFuerte.bloquear()
+        comprobarPerfil()
+        Log.d(TAG, "Sesión cerrada.")
     }
 
-    fun cerrarSesionYBorrarDatos() {
+    /**
+     * Borra la cuenta de este dispositivo: caja fuerte (identidad y claves),
+     * base de datos, recordatorios y mediciones. No se puede deshacer.
+     */
+    fun borrarCuentaLocal() {
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                keyVault.clearVault()
-                val db = dbHelper.writableDb()
-                listOf("medico_vinculado", "paciente_clinico", "historial_clinico",
-                    "sync_log", "toma_diaria", "pauta_medica", "auth_profile")
-                    .forEach { db.execSQL("DELETE FROM $it") }
-                db.close()
-                activeSession  = null
-                _uiState.value = AuthUiState.ShowRegistration
-                Log.d(TAG, "Cuenta eliminada completamente.")
-            } catch (e: Exception) {
-                Log.e(TAG, "Error eliminando cuenta: ${e.message}")
-            }
+            _uiState.value = AuthUiState.Processing("Eliminando los datos de este dispositivo…")
+            runCatching {
+                // Primero la caja fuerte: sin su clave nada puede volver a abrir la base de datos
+                CajaFuerte.borrar(app)
+                AppDatabaseHelper.borrar(app)
+                Recordatorios.cancelar(app)
+                RegistroMedidas.borrar(app)
+            }.onFailure { Log.e(TAG, "Error borrando la cuenta: ${it.message}") }
+            _uiState.value = AuthUiState.ShowRegistration()
         }
     }
 
@@ -213,31 +156,10 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
         if (current is AuthUiState.Error) _uiState.value = current.previousState
     }
 
-    private fun validateInputs(name: String, password: String): String? {
-        if (name.isBlank()) return "Introduce tu nombre completo."
-        if (name.trim().length < 2) return "El nombre debe tener al menos 2 caracteres."
-        if (password.length < MIN_PASSWORD_LENGTH)
-            return "La contraseña debe tener al menos $MIN_PASSWORD_LENGTH caracteres."
-        return null
+    private fun validar(name: String, password: String): String? = when {
+        name.isBlank() -> "Introduce tu nombre completo."
+        name.trim().length < 2 -> "El nombre debe tener al menos 2 caracteres."
+        password.length < MIN_PASSWORD_LENGTH -> "La contraseña debe tener al menos $MIN_PASSWORD_LENGTH caracteres."
+        else -> null
     }
-
-    fun resetProfile() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                _uiState.value = AuthUiState.Processing("Eliminando perfil anterior...")
-                keyVault.clearVault()
-                dbHelper.writableDb().apply {
-                    execSQL("DELETE FROM auth_profile")
-                    close()
-                }
-                activeSession  = null
-                _uiState.value = AuthUiState.ShowRegistration
-            } catch (e: Exception) {
-                Log.e(TAG, "Error reseteando: ${e.message}")
-                _uiState.value = AuthUiState.ShowRegistration
-            }
-        }
-    }
-
-    fun getKeyVault(): KeyVaultManager = keyVault
 }

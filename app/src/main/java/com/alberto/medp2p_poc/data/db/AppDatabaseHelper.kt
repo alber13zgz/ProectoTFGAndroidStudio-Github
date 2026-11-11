@@ -1,1395 +1,597 @@
 package com.alberto.medp2p_poc.data.db
 
+import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.util.Log
+import com.alberto.medp2p_poc.data.model.AlertaDosis
+import com.alberto.medp2p_poc.data.model.ConflictoDosis
+import com.alberto.medp2p_poc.data.model.DosisProgramada
+import com.alberto.medp2p_poc.data.model.EventoClinico
+import com.alberto.medp2p_poc.data.model.NotaClinica
+import com.alberto.medp2p_poc.data.model.Patient
+import com.alberto.medp2p_poc.data.model.Pauta
+import com.alberto.medp2p_poc.data.model.RegistroToma
+import com.alberto.medp2p_poc.data.model.TipoEvento
+import com.alberto.medp2p_poc.data.security.CajaFuerte
 import net.sqlcipher.database.SQLiteDatabase
 import net.sqlcipher.database.SQLiteOpenHelper
-import com.alberto.medp2p_poc.data.security.KeyVaultManager
 
-// ════════════════════════════════════════════════════════════════
-// VERSIÓN 5 — Cambios respecto a v4:
+// ════════════════════════════════════════════════════════════════════
+// Base de datos local de cada dispositivo (SQLCipher, AES-256).
 //
-//   5. Tablas pauta_medica_v2 y registro_suministro.
-//      JUSTIFICACIÓN: gestión de pautas médicas distribuidas (Fase 1).
-//      pauta_medica_v2 almacena pautas con fechaInicio/fechaFin y
-//      frecuenciaDiaria. registro_suministro registra cada administración.
-//      La query obtenerAlertasPendientesHoy() cruza ambas tablas con
-//      paciente_clinico para mostrar solo alertas pendientes del día.
+// Su clave son 32 bytes aleatorios guardados en CajaFuerte, que solo se
+// pueden leer tras el login (contraseña + Android Keystore). Hay una única
+// instancia en toda la app (get), para poder cerrarla al borrar la cuenta.
 //
-//   También se añade actualizarAlergiasPaciente() que actualiza solo
-//   la columna allergies sin tocar notes — necesario para el perfil
-//   del paciente en ProfileScreen.
-// ════════════════════════════════════════════════════════════════
+// Tablas:
+//   perfil               usuario de este dispositivo (nombre, rol, foto, alergias)
+//   paciente_vinculado   [cuidador] sus pacientes y la última sincronización
+//   cuidador_vinculado   [paciente] sus cuidadores: decide quién está autorizado
+//   pauta                tratamientos, con la firma de quien los creó
+//   toma                 dosis administradas, con su dosis prevista y la firma de su autor
+//   evento_clinico       suspensiones de pautas y anulaciones de tomas (append-only)
+//   nota_clinica         notas libres entre dispositivos vinculados
+//   medicamento          caché local código de barras → nombre comercial
+//   clave_par            clave pública de cifrado X25519 de cada dispositivo vinculado
+//   codigo_vinculacion   códigos de un solo uso de los QR del paciente
+//   mensaje_recibido     identificadores ya procesados (repeticiones)
+//   cola_envio           mensajes pendientes de enviar (offline-first)
+// ════════════════════════════════════════════════════════════════════
 
-class AppDatabaseHelper(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
+class AppDatabaseHelper private constructor(private val context: Context) :
+    SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
 
     companion object {
-        const val DATABASE_NAME = "medp2p_offline.db"
-        const val DATABASE_VERSION = 12
-    }
+        const val DATABASE_NAME = "medp2p.db"
+        const val DATABASE_VERSION = 13
+        private const val TAG = "P2P_DB"
 
-    // Passphrase aleatoria por instalación, custodiada por KeyVaultManager
-    // (EncryptedSharedPreferences + MasterKey del Android Keystore).
-    // lazy → se resuelve en la primera apertura, no en el constructor.
-    private val keyVault = KeyVaultManager(context.applicationContext)
-    private val dbPassphrase: String by lazy { keyVault.getOrCreateDatabasePassphrase() }
+        @Volatile private var instancia: AppDatabaseHelper? = null
+
+        fun get(context: Context): AppDatabaseHelper =
+            instancia ?: synchronized(this) {
+                instancia ?: AppDatabaseHelper(context.applicationContext).also { instancia = it }
+            }
+
+        /** Cierra y elimina la base de datos (al borrar la cuenta o cambiar de perfil). */
+        fun borrar(context: Context) = synchronized(this) {
+            instancia?.close()
+            context.applicationContext.deleteDatabase(DATABASE_NAME)
+        }
+    }
 
     init {
         SQLiteDatabase.loadLibs(context)
     }
 
-    /** Acceso a la BD cifrada para clases externas (p. ej. AuthViewModel). */
-    fun writableDb(): SQLiteDatabase = getWritableDatabase(dbPassphrase)
+    // Se lee en cada apertura: tras borrar la cuenta y crear otra, la clave cambia.
+    private val clave: String get() = CajaFuerte.claveBaseDatos(context)
+    private fun db(): SQLiteDatabase = getWritableDatabase(clave)
 
-    data class MedicoVinculado(
-        val doctorPeerId: String,
-        val doctorName: String,
-        val linkedAt: Long,
-        val doctorPhotoUri: String
-    )
+    data class CuidadorVinculado(val peerId: String, val nombre: String, val vinculadoEn: Long)
+    data class PerfilLocal(val nombre: String, val fotoUri: String, val alergias: String, val ultimoAcceso: Long)
 
     override fun onCreate(db: SQLiteDatabase) {
-        Log.i("P2P_TFG", "[DB] Creando base de datos desde cero (v$DATABASE_VERSION)...")
-
-        // --- MÓDULO 1: IDENTIDAD ---
         db.execSQL("""
-            CREATE TABLE usuario (
+            CREATE TABLE perfil (
                 peerId TEXT PRIMARY KEY,
                 nombre TEXT NOT NULL,
-                fechaRegistro INTEGER NOT NULL
-            )
-        """.trimIndent())
-
+                rol TEXT NOT NULL,
+                fotoUri TEXT NOT NULL DEFAULT '',
+                alergias TEXT NOT NULL DEFAULT '',
+                creadoEn INTEGER NOT NULL,
+                ultimoAcceso INTEGER NOT NULL DEFAULT 0
+            )""")
         db.execSQL("""
-            CREATE TABLE paciente (
-                usuarioPeerId TEXT PRIMARY KEY,
-                alergiasConocidas TEXT,
-                medicoReferencia TEXT,
-                FOREIGN KEY(usuarioPeerId) REFERENCES usuario(peerId) ON DELETE CASCADE
-            )
-        """.trimIndent())
-
-        db.execSQL("""
-            CREATE TABLE cuidador (
-                usuarioPeerId TEXT PRIMARY KEY,
-                telefonoContacto TEXT,
-                nivelPermisos INTEGER NOT NULL,
-                FOREIGN KEY(usuarioPeerId) REFERENCES usuario(peerId) ON DELETE CASCADE
-            )
-        """.trimIndent())
-
-        // --- MÓDULO 2: DOMINIO CLÍNICO ---
-        db.execSQL("""
-            CREATE TABLE medicamento (
-                idMedicamento TEXT PRIMARY KEY,
-                nombreComercial TEXT NOT NULL,
-                principleActivo TEXT,
-                concentracionMg REAL NOT NULL,
-                stockActual INTEGER NOT NULL
-            )
-        """.trimIndent())
-
-        db.execSQL("""
-            CREATE TABLE pauta_medica (
-                idPauta TEXT PRIMARY KEY,
-                pacienteId TEXT NOT NULL,
-                medicamentoId TEXT NOT NULL,
-                intervaloHoras INTEGER NOT NULL,
-                FOREIGN KEY(medicamentoId) REFERENCES medicamento(idMedicamento) ON DELETE CASCADE
-            )
-        """.trimIndent())
-
-        db.execSQL("CREATE INDEX idx_pauta_paciente ON pauta_medica(pacienteId)")
-        db.execSQL("CREATE INDEX idx_pauta_medicamento ON pauta_medica(medicamentoId)")
-
-        // --- MÓDULO 3: EJECUCIÓN Y SINCRONIZACIÓN ---
-        db.execSQL("""
-            CREATE TABLE toma_diaria (
-                idToma TEXT PRIMARY KEY,
-                pautaId TEXT NOT NULL,
-                horaProgramada INTEGER NOT NULL,
-                horaRealConsumo INTEGER,
-                estado INTEGER NOT NULL,
-                confirmadoPorPeerId TEXT,
-                FOREIGN KEY(pautaId) REFERENCES pauta_medica(idPauta) ON DELETE CASCADE
-            )
-        """.trimIndent())
-
-        db.execSQL("CREATE INDEX idx_toma_pauta ON toma_diaria(pautaId)")
-
-        crearTablaSyncLog(db)
-
-        // --- MÓDULO 4: HISTORIAL CLÍNICO con ownerPeerId ---
-        db.execSQL("""
-            CREATE TABLE historial_clinico (
+            CREATE TABLE paciente_vinculado (
                 id TEXT PRIMARY KEY,
-                ownerPeerId TEXT NOT NULL DEFAULT '',
-                patientId TEXT NOT NULL,
-                text TEXT NOT NULL,
-                timestamp INTEGER NOT NULL,
-                isMine INTEGER NOT NULL,
-                senderAlias TEXT NOT NULL
-            )
-        """.trimIndent())
-
-        db.execSQL("CREATE INDEX idx_historial_patient ON historial_clinico(patientId)")
-        db.execSQL("CREATE INDEX idx_historial_owner ON historial_clinico(ownerPeerId)")
-
-        // --- MÓDULO 5: AUTENTICACIÓN LOCAL ---
-        db.execSQL("""
-            CREATE TABLE auth_profile (
-                peerId TEXT PRIMARY KEY,
-                displayName TEXT NOT NULL,
-                role TEXT NOT NULL,
-                passwordHash BLOB NOT NULL,
-                passwordSalt BLOB NOT NULL,
-                createdAt INTEGER NOT NULL,
-                photoUri TEXT NOT NULL DEFAULT '',
-                lastLoginAt INTEGER NOT NULL DEFAULT 0
-            )
-        """.trimIndent())
-
-        // --- MÓDULO 6: DIRECTORIO CLÍNICO con ownerPeerId ---
-        db.execSQL("""
-            CREATE TABLE paciente_clinico (
-                id TEXT PRIMARY KEY,
-                ownerPeerId TEXT NOT NULL DEFAULT '',
-                fullName TEXT NOT NULL,
+                ownerPeerId TEXT NOT NULL,
                 peerId TEXT NOT NULL,
-                allergies TEXT DEFAULT '',
-                notes TEXT DEFAULT '',
-                linkedAt INTEGER NOT NULL,
-                lastSyncAt INTEGER,
-                isFavorite INTEGER NOT NULL DEFAULT 0,
-                avatarColorIndex INTEGER NOT NULL DEFAULT 0,
-                photoUri TEXT NOT NULL DEFAULT ''
-            )
-        """.trimIndent())
-
-        db.execSQL("CREATE UNIQUE INDEX idx_paciente_owner_peer ON paciente_clinico(ownerPeerId, peerId)")
-        db.execSQL("CREATE INDEX idx_paciente_clinico_nombre ON paciente_clinico(ownerPeerId, fullName)")
-        db.execSQL("CREATE INDEX idx_paciente_clinico_fav ON paciente_clinico(ownerPeerId, isFavorite)")
-
-        // --- MÓDULO 7: MÉDICOS VINCULADOS (v4) ---
+                nombre TEXT NOT NULL,
+                alergias TEXT NOT NULL DEFAULT '',
+                notas TEXT NOT NULL DEFAULT '',
+                vinculadoEn INTEGER NOT NULL,
+                ultimaSincronizacion INTEGER,
+                favorito INTEGER NOT NULL DEFAULT 0,
+                colorAvatar INTEGER NOT NULL DEFAULT 0,
+                fotoUri TEXT NOT NULL DEFAULT '',
+                UNIQUE (ownerPeerId, peerId)
+            )""")
         db.execSQL("""
-            CREATE TABLE medico_vinculado (
-                id TEXT PRIMARY KEY,
-                ownerPeerId TEXT NOT NULL DEFAULT '',
-                doctorPeerId TEXT NOT NULL,
-                doctorName TEXT NOT NULL,
-                doctorPhotoUri TEXT NOT NULL DEFAULT '',
-                linkedAt INTEGER NOT NULL
-            )
-        """.trimIndent())
-
-        db.execSQL("CREATE UNIQUE INDEX idx_medico_owner_peer ON medico_vinculado(ownerPeerId, doctorPeerId)")
-        db.execSQL("CREATE INDEX idx_medico_owner ON medico_vinculado(ownerPeerId)")
-
-        // --- MÓDULO 8: PAUTAS MÉDICAS v2 (v5) ---
-        // pauta_medica_v2: pautas con fechaInicio/fechaFin y frecuenciaDiaria.
-        // Distinta de pauta_medica (legacy) que usa intervaloHoras + medicamentoId.
+            CREATE TABLE cuidador_vinculado (
+                ownerPeerId TEXT NOT NULL,
+                peerId TEXT NOT NULL,
+                nombre TEXT NOT NULL,
+                vinculadoEn INTEGER NOT NULL,
+                PRIMARY KEY (ownerPeerId, peerId)
+            )""")
         db.execSQL("""
-            CREATE TABLE pauta_medica_v2 (
+            CREATE TABLE pauta (
                 id TEXT PRIMARY KEY,
-                patientPeerId TEXT NOT NULL,
-                doctorCreatorPeerId TEXT NOT NULL,
+                pacientePeerId TEXT NOT NULL,
+                autorPeerId TEXT NOT NULL,
                 medicacion TEXT NOT NULL,
                 dosis TEXT NOT NULL,
                 intervaloHoras INTEGER NOT NULL,
                 fechaInicio INTEGER NOT NULL,
                 fechaFin INTEGER NOT NULL,
-                contenidoFirmado TEXT NOT NULL DEFAULT '',
-                firma TEXT NOT NULL DEFAULT ''
-            )
-        """.trimIndent())
-
-        db.execSQL("CREATE INDEX idx_pauta_v2_patient ON pauta_medica_v2(patientPeerId)")
-        db.execSQL("CREATE INDEX idx_pauta_v2_doctor ON pauta_medica_v2(doctorCreatorPeerId)")
-
+                contenidoFirmado TEXT NOT NULL,
+                firma TEXT NOT NULL
+            )""")
+        db.execSQL("CREATE INDEX idx_pauta_paciente ON pauta(pacientePeerId)")
         db.execSQL("""
-            CREATE TABLE registro_suministro (
+            CREATE TABLE toma (
                 id TEXT PRIMARY KEY,
-                pautaId TEXT NOT NULL,
-                patientPeerId TEXT NOT NULL,
-                doctorAdministeredPeerId TEXT NOT NULL,
-                timestampSuministro INTEGER NOT NULL,
-                temperatura REAL,       
-                sintomas TEXT,           
+                pautaId TEXT NOT NULL REFERENCES pauta(id),
+                pacientePeerId TEXT NOT NULL,
+                autorPeerId TEXT NOT NULL,
+                timestamp INTEGER NOT NULL,
+                dosisProgramada INTEGER NOT NULL,
+                temperatura REAL,
+                sintomas TEXT,
                 notas TEXT,
-                contenidoFirmado TEXT NOT NULL DEFAULT '',
-                firma TEXT NOT NULL DEFAULT '',
-                dosisProgramada INTEGER NOT NULL DEFAULT 0,
-                FOREIGN KEY(pautaId) REFERENCES pauta_medica_v2(id) ON DELETE CASCADE
-            )
-        """.trimIndent())
-
-        db.execSQL("CREATE INDEX idx_suministro_pauta ON registro_suministro(pautaId)")
-
-        crearTablaMensajesRecibidos(db)
-        crearTablaCodigosVinculacion(db)
-        crearTablaClavesPares(db)
-
-        Log.i("P2P_TFG", "[DB] Todas las tablas creadas (v$DATABASE_VERSION).")
-    }
-
-    // --- MÓDULO 9: ANTI-REPLAY (v8) ---
-    // Guarda el msgId de cada sobre P2P ya procesado: si llega otra vez
-    // (reenvío o ataque de repetición) no se vuelve a aplicar.
-    private fun crearTablaMensajesRecibidos(db: SQLiteDatabase) {
+                contenidoFirmado TEXT NOT NULL,
+                firma TEXT NOT NULL
+            )""")
+        db.execSQL("CREATE INDEX idx_toma_dosis ON toma(pautaId, dosisProgramada)")
+        db.execSQL("CREATE INDEX idx_toma_paciente ON toma(pacientePeerId)")
         db.execSQL("""
-            CREATE TABLE IF NOT EXISTS mensaje_recibido (
-                msgId TEXT PRIMARY KEY,
-                senderPeerId TEXT NOT NULL,
-                receivedAt INTEGER NOT NULL
-            )
-        """.trimIndent())
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_mensaje_recibido_fecha ON mensaje_recibido(receivedAt)")
-    }
-
-    // --- MÓDULO 10: CÓDIGOS DE VINCULACIÓN (v9) ---
-    // Tokens de un solo uso que el paciente muestra en su QR. El cuidador
-    // los devuelve en LINK_DOCTOR y aquí se consumen (se borran al usarse).
-    private fun crearTablaCodigosVinculacion(db: SQLiteDatabase) {
+            CREATE TABLE evento_clinico (
+                id TEXT PRIMARY KEY,
+                tipo TEXT NOT NULL,
+                objetivoId TEXT NOT NULL,
+                pacientePeerId TEXT NOT NULL,
+                autorPeerId TEXT NOT NULL,
+                timestamp INTEGER NOT NULL,
+                motivo TEXT NOT NULL DEFAULT '',
+                contenidoFirmado TEXT NOT NULL,
+                firma TEXT NOT NULL
+            )""")
+        db.execSQL("CREATE INDEX idx_evento_objetivo ON evento_clinico(objetivoId, tipo)")
         db.execSQL("""
-            CREATE TABLE IF NOT EXISTS codigo_vinculacion (
-                token TEXT PRIMARY KEY,
+            CREATE TABLE nota_clinica (
+                id TEXT PRIMARY KEY,
                 ownerPeerId TEXT NOT NULL,
-                expiresAt INTEGER NOT NULL
-            )
-        """.trimIndent())
-    }
-
-    // --- MÓDULO 11: CLAVES DE CIFRADO DE LOS PARES (v10) ---
-    // Una fila por relación: clave X25519 vigente del otro extremo (verificada
-    // con su firma Ed25519) y la última época de MI clave que ese par ha
-    // confirmado (para saber a quién reenviar KEY_UPDATE y cuándo purgar).
-    // Borrar la fila = revocar la relación: ya no se puede cifrar para ese par.
-    private fun crearTablaClavesPares(db: SQLiteDatabase) {
+                pacientePeerId TEXT NOT NULL,
+                texto TEXT NOT NULL,
+                timestamp INTEGER NOT NULL,
+                esMia INTEGER NOT NULL,
+                autorNombre TEXT NOT NULL
+            )""")
         db.execSQL("""
-            CREATE TABLE IF NOT EXISTS clave_par (
+            CREATE TABLE medicamento (
+                codigoBarras TEXT PRIMARY KEY,
+                nombre TEXT NOT NULL
+            )""")
+        db.execSQL("""
+            CREATE TABLE clave_par (
                 ownerPeerId TEXT NOT NULL,
                 peerId TEXT NOT NULL,
                 epoch INTEGER NOT NULL,
                 encPublicKey TEXT NOT NULL,
                 miEpochConfirmado INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (ownerPeerId, peerId)
-            )
-        """.trimIndent())
-    }
-
-    // --- MÓDULO 3b: COLA DE ENVÍO OFFLINE (sync_log, v11) ---
-    // Cada mensaje saliente se guarda aquí ANTES de intentar enviarlo, con su
-    // contenido en claro (la BD entera está cifrada con SQLCipher). Un bucle
-    // en segundo plano reintenta los SEND_PENDING hasta recibir un ACK firmado.
-    // El msgId se conserva entre reintentos: si el primer intento llegó pero se
-    // perdió el ACK, el receptor lo reconoce como repetido y no lo aplica dos veces.
-    private fun crearTablaSyncLog(db: SQLiteDatabase) {
+            )""")
         db.execSQL("""
-            CREATE TABLE IF NOT EXISTS sync_log (
-                logId INTEGER PRIMARY KEY AUTOINCREMENT,
+            CREATE TABLE codigo_vinculacion (
+                token TEXT PRIMARY KEY,
+                ownerPeerId TEXT NOT NULL,
+                expiresAt INTEGER NOT NULL
+            )""")
+        db.execSQL("""
+            CREATE TABLE mensaje_recibido (
+                msgId TEXT PRIMARY KEY,
+                senderPeerId TEXT NOT NULL,
+                receivedAt INTEGER NOT NULL
+            )""")
+        db.execSQL("CREATE INDEX idx_mensaje_recibido_fecha ON mensaje_recibido(receivedAt)")
+        db.execSQL("""
+            CREATE TABLE cola_envio (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
                 ownerPeerId TEXT NOT NULL,
                 msgId TEXT NOT NULL UNIQUE,
                 destPeerId TEXT NOT NULL,
                 tipoMensaje TEXT NOT NULL,
                 contenido TEXT NOT NULL,
-                tablaAfectada TEXT NOT NULL DEFAULT '',
-                registroAfectadoId TEXT NOT NULL DEFAULT '',
-                accion TEXT NOT NULL,
+                estado TEXT NOT NULL,
                 intentos INTEGER NOT NULL DEFAULT 0,
-                timestampCreacion INTEGER NOT NULL,
-                timestampModificacion INTEGER NOT NULL
-            )
-        """.trimIndent())
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sync_log_pendientes ON sync_log(ownerPeerId, accion)")
+                creadoEn INTEGER NOT NULL,
+                modificadoEn INTEGER NOT NULL
+            )""")
+        db.execSQL("CREATE INDEX idx_cola_pendientes ON cola_envio(ownerPeerId, estado)")
+        Log.i(TAG, "Base de datos creada (v$DATABASE_VERSION).")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // v7..v10 → v11: tablas de seguridad, cola de envío nueva y columnas de
-        // firma del autor. Los datos clínicos se conservan.
-        if (oldVersion in 7..11) {
-            if (oldVersion <= 10) {
-                crearTablaMensajesRecibidos(db)
-                crearTablaCodigosVinculacion(db)
-                crearTablaClavesPares(db)
-                // La sync_log antigua solo era un registro sin contenido: no se puede reenviar
-                db.execSQL("DROP TABLE IF EXISTS sync_log")
-                crearTablaSyncLog(db)
-                listOf("pauta_medica_v2", "registro_suministro").forEach { tabla ->
-                    db.execSQL("ALTER TABLE $tabla ADD COLUMN contenidoFirmado TEXT NOT NULL DEFAULT ''")
-                    db.execSQL("ALTER TABLE $tabla ADD COLUMN firma TEXT NOT NULL DEFAULT ''")
-                }
-            }
-            // v12: identificador común de la toma programada
-            db.execSQL("ALTER TABLE registro_suministro ADD COLUMN dosisProgramada INTEGER NOT NULL DEFAULT 0")
-            Log.i("P2P_TFG", "[DB] Upgrade $oldVersion -> $newVersion: seguridad, cola de envío y dosis programada.")
-            return
-        }
-        Log.i("P2P_TFG", "[DB] Upgrade $oldVersion -> $newVersion. Recreando tablas...")
-        listOf(
-            "clave_par", "codigo_vinculacion", "mensaje_recibido", "registro_suministro", "pauta_medica_v2",
-            "medico_vinculado", "paciente_clinico", "auth_profile",
-            "historial_clinico", "sync_log", "toma_diaria",
-            "pauta_medica", "medicamento", "cuidador", "paciente", "usuario"
-        ).forEach { db.execSQL("DROP TABLE IF EXISTS $it") }
-        onCreate(db)
+        // La versión 13 es el primer esquema de este fichero; no hay versiones previas que migrar
+        Log.i(TAG, "Upgrade $oldVersion -> $newVersion")
     }
 
-    // ══════════════════════════════════════════════════════════════
-    // ══ AUTENTICACIÓN (auth_profile) ════════════════════════════
-    // ══════════════════════════════════════════════════════════════
+    // ── Utilidades ──────────────────────────────────────────────────
 
-    fun getAuthProfile(): com.alberto.medp2p_poc.data.model.AuthProfile? {
-        val db = this.getReadableDatabase(dbPassphrase)
-        val cursor = db.rawQuery("SELECT * FROM auth_profile LIMIT 1", null)
-        return try {
-            if (cursor.moveToFirst()) {
-                com.alberto.medp2p_poc.data.model.AuthProfile(
-                    peerId       = cursor.getString(0),
-                    displayName  = cursor.getString(1),
-                    role         = com.alberto.medp2p_poc.data.model.UserRole.valueOf(cursor.getString(2)),
-                    passwordHash = cursor.getBlob(3),
-                    passwordSalt = cursor.getBlob(4),
-                    photoUri     = cursor.getString(6),
-                    lastLoginAt  = cursor.getLong(7)
-                )
-            } else null
-        } finally {
-            cursor.close()
-            // db.close()
-        }
+    private inline fun <T> consulta(sql: String, args: Array<String>, fila: (Cursor) -> T): List<T> {
+        val c = db().rawQuery(sql, args)
+        return try { buildList { while (c.moveToNext()) add(fila(c)) } } finally { c.close() }
     }
 
-    fun insertAuthProfile(profile: com.alberto.medp2p_poc.data.model.AuthProfile) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.execSQL(
-                """INSERT INTO auth_profile
-                   (peerId, displayName, role, passwordHash, passwordSalt, createdAt, photoUri, lastLoginAt)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""".trimIndent(),
-                arrayOf(
-                    profile.peerId, profile.displayName, profile.role.name,
-                    profile.passwordHash, profile.passwordSalt,
-                    System.currentTimeMillis(), profile.photoUri, profile.lastLoginAt
-                )
-            )
-            Log.i("P2P_TFG", "[DB] Perfil auth guardado: ${profile.displayName}")
-        } finally {
-            // db.close()
-        }
+    private fun existe(sql: String, args: Array<String>): Boolean {
+        val c = db().rawQuery(sql, args)
+        return try { c.moveToFirst() } finally { c.close() }
     }
 
-    fun actualizarPerfil(peerId: String, nuevoNombre: String, photoUri: String) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.execSQL(
-                "UPDATE auth_profile SET displayName = ?, photoUri = ? WHERE peerId = ?",
-                arrayOf(nuevoNombre, photoUri, peerId)
-            )
-            Log.d("P2P_TFG", "[DB] Perfil actualizado: $nuevoNombre | foto=$photoUri")
-        } finally {
-            // db.close()
-        }
+    private fun Cursor.textoONull(i: Int): String? = if (isNull(i)) null else getString(i)
+
+    // ══ PERFIL ════════════════════════════════════════════════════
+
+    fun insertarPerfil(peerId: String, nombre: String, rol: String) {
+        val ahora = System.currentTimeMillis()
+        db().execSQL(
+            "INSERT OR REPLACE INTO perfil (peerId, nombre, rol, creadoEn, ultimoAcceso) VALUES (?, ?, ?, ?, ?)",
+            arrayOf(peerId, nombre, rol, ahora, ahora))
     }
 
-    fun actualizarUltimoLogin(peerId: String) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.execSQL(
-                "UPDATE auth_profile SET lastLoginAt = ? WHERE peerId = ?",
-                arrayOf(System.currentTimeMillis(), peerId)
-            )
-        } finally {
-            // db.close()
-        }
+    fun obtenerPerfil(peerId: String): PerfilLocal? =
+        consulta("SELECT nombre, fotoUri, alergias, ultimoAcceso FROM perfil WHERE peerId = ?", arrayOf(peerId)) {
+            PerfilLocal(it.getString(0), it.getString(1), it.getString(2), it.getLong(3))
+        }.firstOrNull()
+
+    fun actualizarPerfil(peerId: String, nombre: String, fotoUri: String) =
+        db().execSQL("UPDATE perfil SET nombre = ?, fotoUri = ? WHERE peerId = ?", arrayOf(nombre, fotoUri, peerId))
+
+    fun actualizarAlergiasPropias(peerId: String, alergias: String) =
+        db().execSQL("UPDATE perfil SET alergias = ? WHERE peerId = ?", arrayOf(alergias, peerId))
+
+    fun actualizarUltimoAcceso(peerId: String) =
+        db().execSQL("UPDATE perfil SET ultimoAcceso = ? WHERE peerId = ?", arrayOf(System.currentTimeMillis(), peerId))
+
+    // ══ PACIENTES DEL CUIDADOR (paciente_vinculado) ═══════════════
+
+    fun insertarPaciente(p: Patient, ownerPeerId: String) {
+        db().execSQL(
+            """INSERT OR REPLACE INTO paciente_vinculado
+               (id, ownerPeerId, peerId, nombre, alergias, notas, vinculadoEn, ultimaSincronizacion, favorito, colorAvatar, fotoUri)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            arrayOf(p.id, ownerPeerId, p.peerId, p.fullName, p.allergies, p.notes, p.linkedAt,
+                p.lastSyncAt, if (p.isFavorite) 1 else 0, p.avatarColorIndex, p.photoUri))
     }
 
-    // ══════════════════════════════════════════════════════════════
-    // ══ HISTORIAL CLÍNICO (con ownerPeerId) ═════════════════════
-    // ══════════════════════════════════════════════════════════════
+    private fun filaPaciente(c: Cursor) = Patient(
+        id = c.getString(0), fullName = c.getString(1), peerId = c.getString(2),
+        allergies = c.getString(3), notes = c.getString(4), linkedAt = c.getLong(5),
+        lastSyncAt = if (c.isNull(6)) null else c.getLong(6), isFavorite = c.getInt(7) == 1,
+        avatarColorIndex = c.getInt(8), photoUri = c.getString(9))
 
-    fun guardarRegistroMedico(
-        record: com.alberto.medp2p_poc.data.model.MedicalRecord,
-        ownerPeerId: String = ""
-    ) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        val isMineInt = if (record.isMine) 1 else 0
-        try {
-            db.execSQL(
-                """INSERT OR IGNORE INTO historial_clinico
-                   (id, ownerPeerId, patientId, text, timestamp, isMine, senderAlias)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                arrayOf(record.id, ownerPeerId, record.patientId,
-                    record.text, record.timestamp, isMineInt, record.senderAlias)
-            )
-        } finally {
-            // db.close()
-        }
-    }
+    private val columnasPaciente =
+        "id, nombre, peerId, alergias, notas, vinculadoEn, ultimaSincronizacion, favorito, colorAvatar, fotoUri"
 
-    fun obtenerHistorial(
-        patientId: String,
-        ownerPeerId: String
-    ): List<com.alberto.medp2p_poc.data.model.MedicalRecord> {
-        val lista = mutableListOf<com.alberto.medp2p_poc.data.model.MedicalRecord>()
-        val db = this.getReadableDatabase(dbPassphrase)
-        val cursor = db.rawQuery(
-            """SELECT id, patientId, text, timestamp, isMine, senderAlias
-               FROM historial_clinico
-               WHERE patientId = ? AND ownerPeerId = ?
-               ORDER BY timestamp ASC""",
-            arrayOf(patientId, ownerPeerId)
-        )
-        try {
-            if (cursor.moveToFirst()) {
-                do {
-                    lista.add(com.alberto.medp2p_poc.data.model.MedicalRecord(
-                        id          = cursor.getString(0),
-                        patientId   = cursor.getString(1),
-                        text        = cursor.getString(2),
-                        timestamp   = cursor.getLong(3),
-                        isMine      = cursor.getInt(4) == 1,
-                        senderAlias = cursor.getString(5)
-                    ))
-                } while (cursor.moveToNext())
-            }
-        } finally {
-            cursor.close()
-            // db.close()
-        }
-        return lista
-    }
+    fun obtenerPacientes(ownerPeerId: String): List<Patient> = consulta(
+        "SELECT $columnasPaciente FROM paciente_vinculado WHERE ownerPeerId = ? ORDER BY favorito DESC, nombre ASC",
+        arrayOf(ownerPeerId), ::filaPaciente)
 
-    // ══════════════════════════════════════════════════════════════
-    // ══ DIRECTORIO CLÍNICO (paciente_clinico con ownerPeerId) ═══
-    // ══════════════════════════════════════════════════════════════
-
-    fun insertarPacienteClinico(
-        patient: com.alberto.medp2p_poc.data.model.Patient,
-        ownerPeerId: String
-    ) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.execSQL(
-                """INSERT OR REPLACE INTO paciente_clinico
-                   (id, ownerPeerId, fullName, peerId, allergies, notes,
-                    linkedAt, lastSyncAt, isFavorite, avatarColorIndex,photoUri)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""".trimIndent(),
-                arrayOf(
-                    patient.id, ownerPeerId, patient.fullName, patient.peerId,
-                    patient.allergies, patient.notes, patient.linkedAt,
-                    patient.lastSyncAt, if (patient.isFavorite) 1 else 0,
-                    patient.avatarColorIndex, patient.photoUri
-                )
-            )
-        } finally {
-            // db.close()
-        }
-    }
-
-    fun obtenerPacientesClinico(ownerPeerId: String): List<com.alberto.medp2p_poc.data.model.Patient> {
-        val lista = mutableListOf<com.alberto.medp2p_poc.data.model.Patient>()
-        val db = this.getReadableDatabase(dbPassphrase)
-        // ── AÑADIDO 'photoUri' al final del SELECT para que existan las 10 columnas (0 a 9) ──
-        val cursor = db.rawQuery(
-            """SELECT id, fullName, peerId, allergies, notes, linkedAt,
-                      lastSyncAt, isFavorite, avatarColorIndex, photoUri
-               FROM paciente_clinico
-               WHERE ownerPeerId = ?
-               ORDER BY isFavorite DESC, fullName ASC""",
-            arrayOf(ownerPeerId)
-        )
-        try {
-            if (cursor.moveToFirst()) {
-                do {
-                    lista.add(com.alberto.medp2p_poc.data.model.Patient(
-                        id               = cursor.getString(0),
-                        fullName         = cursor.getString(1),
-                        peerId           = cursor.getString(2),
-                        allergies        = cursor.getString(3) ?: "",
-                        notes            = cursor.getString(4) ?: "",
-                        linkedAt         = cursor.getLong(5),
-                        lastSyncAt       = if (cursor.isNull(6)) null else cursor.getLong(6),
-                        isFavorite       = cursor.getInt(7) == 1,
-                        avatarColorIndex = cursor.getInt(8),
-                        photoUri         = cursor.getString(9) ?: "" // <--- Lee perfectamente la columna 9
-                    ))
-                } while (cursor.moveToNext())
-            }
-        } finally {
-            cursor.close()
-        }
-        return lista
-    }
-    fun obtenerPacienteClinicoPorPeerId(
-        peerId: String,
-        ownerPeerId: String
-    ): com.alberto.medp2p_poc.data.model.Patient? {
-        val db = this.getReadableDatabase(dbPassphrase)
-        val cursor = db.rawQuery(
-            """SELECT id, fullName, peerId, allergies, notes, linkedAt,
-                  lastSyncAt, isFavorite, avatarColorIndex, photoUri
-           FROM paciente_clinico
-           WHERE peerId = ? AND ownerPeerId = ? LIMIT 1""",
-            arrayOf(peerId, ownerPeerId)
-        )
-        return try {
-            if (cursor.moveToFirst()) {
-                com.alberto.medp2p_poc.data.model.Patient(
-                    id               = cursor.getString(0),
-                    fullName         = cursor.getString(1),
-                    peerId           = cursor.getString(2),
-                    allergies        = cursor.getString(3) ?: "",
-                    notes            = cursor.getString(4) ?: "",
-                    linkedAt         = cursor.getLong(5),
-                    lastSyncAt       = if (cursor.isNull(6)) null else cursor.getLong(6),
-                    isFavorite       = cursor.getInt(7) == 1,
-                    avatarColorIndex = cursor.getInt(8),
-                    photoUri         = cursor.getString(9) ?: ""
-                )
-            } else null
-        } finally {
-            cursor.close()
-            // db.close()
-        }
-    }
-
-    fun toggleFavoritoPaciente(patientId: String) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.execSQL(
-                "UPDATE paciente_clinico SET isFavorite = CASE WHEN isFavorite=1 THEN 0 ELSE 1 END WHERE id=?",
-                arrayOf(patientId)
-            )
-        } finally {
-            // db.close()
-        }
-    }
+    fun obtenerPacientePorPeerId(peerId: String, ownerPeerId: String): Patient? = consulta(
+        "SELECT $columnasPaciente FROM paciente_vinculado WHERE peerId = ? AND ownerPeerId = ?",
+        arrayOf(peerId, ownerPeerId), ::filaPaciente).firstOrNull()
 
     /**
-     * Borra un paciente del directorio. Con [revocarClave] borra también la clave de
-     * cifrado de esa relación; al desvincular se conserva hasta que el paciente
-     * confirma el aviso UNLINK_DOCTOR, porque hace falta para cifrarlo.
+     * Borra un paciente del directorio. Con [revocarClave] borra también la clave
+     * de cifrado de esa relación; al desvincular se conserva hasta que el paciente
+     * confirma el aviso, porque hace falta para cifrarlo.
      */
-    fun eliminarPacienteClinico(patientId: String, revocarClave: Boolean = true) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            if (revocarClave) db.execSQL(
-                """DELETE FROM clave_par WHERE EXISTS (SELECT 1 FROM paciente_clinico p
-                   WHERE p.id = ? AND p.ownerPeerId = clave_par.ownerPeerId AND p.peerId = clave_par.peerId)""",
-                arrayOf(patientId)
-            )
-            db.execSQL("DELETE FROM paciente_clinico WHERE id = ?", arrayOf(patientId))
-        } finally {
-            // db.close()
-        }
+    fun eliminarPaciente(id: String, revocarClave: Boolean = true) {
+        if (revocarClave) db().execSQL(
+            """DELETE FROM clave_par WHERE EXISTS (SELECT 1 FROM paciente_vinculado p
+               WHERE p.id = ? AND p.ownerPeerId = clave_par.ownerPeerId AND p.peerId = clave_par.peerId)""",
+            arrayOf(id))
+        db().execSQL("DELETE FROM paciente_vinculado WHERE id = ?", arrayOf(id))
     }
 
-    fun actualizarDatosPaciente(peerId: String, ownerPeerId: String, allergies: String, notes: String) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.execSQL(
-                "UPDATE paciente_clinico SET allergies=?, notes=? WHERE peerId=? AND ownerPeerId=?",
-                arrayOf(allergies, notes, peerId, ownerPeerId)
-            )
-        } finally {
-            // db.close()
-        }
+    /** El paciente se dio de baja: se borra del directorio y se revoca su clave. */
+    fun eliminarPacientePorPeerId(peerId: String, ownerPeerId: String) {
+        db().execSQL("DELETE FROM paciente_vinculado WHERE peerId = ? AND ownerPeerId = ?", arrayOf(peerId, ownerPeerId))
+        borrarClavePar(ownerPeerId, peerId)
     }
 
-    // Actualiza solo allergies sin tocar notes — usado desde ProfileScreen del paciente
-    fun actualizarAlergiasPaciente(peerId: String, ownerPeerId: String, allergies: String) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.execSQL(
-                "UPDATE paciente_clinico SET allergies = ? WHERE peerId = ? AND ownerPeerId = ?",
-                arrayOf(allergies, peerId, ownerPeerId)
-            )
-        } finally {
-            // db.close()
-        }
+    fun alternarFavorito(id: String) = db().execSQL(
+        "UPDATE paciente_vinculado SET favorito = CASE WHEN favorito = 1 THEN 0 ELSE 1 END WHERE id = ?", arrayOf(id))
+
+    /** Último contacto confirmado (mensaje o acuse firmado) con el dispositivo de un paciente. */
+    fun actualizarUltimoContacto(ownerPeerId: String, peerId: String, timestamp: Long) = db().execSQL(
+        "UPDATE paciente_vinculado SET ultimaSincronizacion = ? WHERE ownerPeerId = ? AND peerId = ?",
+        arrayOf(timestamp, ownerPeerId, peerId))
+
+    // ══ CUIDADORES DEL PACIENTE (cuidador_vinculado) ══════════════
+
+    fun guardarCuidadorVinculado(ownerPeerId: String, peerId: String, nombre: String) = db().execSQL(
+        "INSERT OR REPLACE INTO cuidador_vinculado (ownerPeerId, peerId, nombre, vinculadoEn) VALUES (?, ?, ?, ?)",
+        arrayOf(ownerPeerId, peerId, nombre, System.currentTimeMillis()))
+
+    fun obtenerCuidadoresVinculados(ownerPeerId: String): List<CuidadorVinculado> = consulta(
+        "SELECT peerId, nombre, vinculadoEn FROM cuidador_vinculado WHERE ownerPeerId = ? ORDER BY vinculadoEn DESC",
+        arrayOf(ownerPeerId)) { CuidadorVinculado(it.getString(0), it.getString(1), it.getLong(2)) }
+
+    /** Quita un cuidador del directorio; con [revocarClave] borra también su clave de cifrado. */
+    fun eliminarCuidadorVinculado(ownerPeerId: String, peerId: String, revocarClave: Boolean = true) {
+        db().execSQL("DELETE FROM cuidador_vinculado WHERE ownerPeerId = ? AND peerId = ?", arrayOf(ownerPeerId, peerId))
+        if (revocarClave) borrarClavePar(ownerPeerId, peerId)
     }
 
-    // ══════════════════════════════════════════════════════════════
-    // ══ MÉDICOS VINCULADOS (medico_vinculado) ════════════════════
-    // ══════════════════════════════════════════════════════════════
+    // ══ AUTORIZACIÓN Y REPETICIONES ═══════════════════════════════
 
-    fun guardarMedicoVinculado(
-        doctorPeerId: String,
-        doctorName: String,
-        ownerPeerId: String,
-        doctorPhotoUri: String = ""
-    ) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.execSQL(
-                """INSERT OR REPLACE INTO medico_vinculado
-               (id, ownerPeerId, doctorPeerId, doctorName, doctorPhotoUri, linkedAt)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-                arrayOf(java.util.UUID.randomUUID().toString(),
-                    ownerPeerId, doctorPeerId, doctorName, doctorPhotoUri,
-                    System.currentTimeMillis())
-            )
-            Log.i("P2P_TFG", "[DB] Médico vinculado: $doctorName ($doctorPeerId)")
-        } finally {
-            // db.close()
-        }
-    }
+    fun esCuidadorVinculado(ownerPeerId: String, peerId: String): Boolean =
+        existe("SELECT 1 FROM cuidador_vinculado WHERE ownerPeerId = ? AND peerId = ?", arrayOf(ownerPeerId, peerId))
 
-    fun obtenerMedicosVinculados(ownerPeerId: String): List<MedicoVinculado> {
-        val lista = mutableListOf<MedicoVinculado>()
-        val db = this.getReadableDatabase(dbPassphrase)
-        val cursor = db.rawQuery(
-            "SELECT doctorPeerId, doctorName, linkedAt, doctorPhotoUri FROM medico_vinculado WHERE ownerPeerId = ? ORDER BY linkedAt DESC",
-            arrayOf(ownerPeerId)
-        )
-        try {
-            if (cursor.moveToFirst()) {
-                do {
-                    lista.add(MedicoVinculado(
-                        doctorPeerId   = cursor.getString(0),
-                        doctorName     = cursor.getString(1),
-                        linkedAt       = cursor.getLong(2),
-                        doctorPhotoUri = cursor.getString(3)
-                    ))
-                } while (cursor.moveToNext())
-            }
-        } finally { cursor.close();
-            //db.close()
-        }
-        return lista
-    }
+    fun esPacienteVinculado(ownerPeerId: String, peerId: String): Boolean =
+        existe("SELECT 1 FROM paciente_vinculado WHERE ownerPeerId = ? AND peerId = ?", arrayOf(ownerPeerId, peerId))
 
-    // ══════════════════════════════════════════════════════════════
-    // ══ AUTORIZACIÓN Y ANTI-REPLAY DE MENSAJES P2P ══════════════
-    // ══════════════════════════════════════════════════════════════
-
-    /** ¿El cuidador [doctorPeerId] está vinculado a este paciente ([ownerPeerId])? */
-    fun esCuidadorVinculado(ownerPeerId: String, doctorPeerId: String): Boolean =
-        existeFila(
-            "SELECT 1 FROM medico_vinculado WHERE ownerPeerId = ? AND doctorPeerId = ? LIMIT 1",
-            arrayOf(ownerPeerId, doctorPeerId)
-        )
-
-    /** ¿El paciente [patientPeerId] está en el directorio de este cuidador ([ownerPeerId])? */
-    fun esPacienteVinculado(ownerPeerId: String, patientPeerId: String): Boolean =
-        existeFila(
-            "SELECT 1 FROM paciente_clinico WHERE ownerPeerId = ? AND peerId = ? LIMIT 1",
-            arrayOf(ownerPeerId, patientPeerId)
-        )
-
-    private fun existeFila(sql: String, args: Array<String>): Boolean {
-        val cursor = this.getReadableDatabase(dbPassphrase).rawQuery(sql, args)
-        return try { cursor.moveToFirst() } finally { cursor.close() }
-    }
-
-    /**
-     * Registra el msgId de forma atómica (PRIMARY KEY + CONFLICT_IGNORE).
-     * Devuelve false si ya existía → el mensaje es una repetición.
-     */
+    /** Registra el msgId de forma atómica; devuelve false si ya existía (repetición). */
     fun registrarMensajeRecibido(msgId: String, senderPeerId: String, receivedAt: Long): Boolean {
-        val values = android.content.ContentValues().apply {
-            put("msgId", msgId)
-            put("senderPeerId", senderPeerId)
-            put("receivedAt", receivedAt)
+        val values = ContentValues().apply {
+            put("msgId", msgId); put("senderPeerId", senderPeerId); put("receivedAt", receivedAt)
         }
-        val rowId = this.getWritableDatabase(dbPassphrase).insertWithOnConflict(
-            "mensaje_recibido", null, values, SQLiteDatabase.CONFLICT_IGNORE
-        )
-        return rowId != -1L
+        return db().insertWithOnConflict("mensaje_recibido", null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L
     }
 
-    /** Libera un msgId cuyo procesamiento falló, para que un reenvío legítimo se reevalúe. */
-    fun olvidarMensajeRecibido(msgId: String) {
-        this.getWritableDatabase(dbPassphrase)
-            .execSQL("DELETE FROM mensaje_recibido WHERE msgId = ?", arrayOf(msgId))
-    }
+    fun olvidarMensajeRecibido(msgId: String) =
+        db().execSQL("DELETE FROM mensaje_recibido WHERE msgId = ?", arrayOf(msgId))
 
-    /** Clave de cifrado vigente de un par: (época, clave pública Base64url), o null si no hay relación. */
-    fun obtenerClavePar(ownerPeerId: String, peerId: String): Pair<Int, String>? {
-        val cursor = this.getReadableDatabase(dbPassphrase).rawQuery(
-            "SELECT epoch, encPublicKey FROM clave_par WHERE ownerPeerId = ? AND peerId = ?",
-            arrayOf(ownerPeerId, peerId)
-        )
-        return try {
-            if (cursor.moveToFirst()) cursor.getInt(0) to cursor.getString(1) else null
-        } finally { cursor.close() }
-    }
+    fun purgarMensajesRecibidos(anterioresA: Long) =
+        db().execSQL("DELETE FROM mensaje_recibido WHERE receivedAt < ?", arrayOf(anterioresA))
 
-    /**
-     * Guarda la clave de un par solo si su época es MAYOR que la conocida
-     * (impide volver a una clave antigua). Devuelve true si se guardó.
-     */
+    // ══ CLAVES DE CIFRADO DE LOS PARES (clave_par) ════════════════
+
+    fun obtenerClavePar(ownerPeerId: String, peerId: String): Pair<Int, String>? = consulta(
+        "SELECT epoch, encPublicKey FROM clave_par WHERE ownerPeerId = ? AND peerId = ?",
+        arrayOf(ownerPeerId, peerId)) { it.getInt(0) to it.getString(1) }.firstOrNull()
+
+    /** Guarda la clave de un par solo si su época es MAYOR que la conocida (no se vuelve a una antigua). */
     fun guardarClavePar(ownerPeerId: String, peerId: String, epoch: Int, encPublicKey: String): Boolean {
         val actual = obtenerClavePar(ownerPeerId, peerId)
         if (actual != null && actual.first >= epoch) return false
-        this.getWritableDatabase(dbPassphrase).execSQL(
+        db().execSQL(
             """INSERT INTO clave_par (ownerPeerId, peerId, epoch, encPublicKey) VALUES (?, ?, ?, ?)
-               ON CONFLICT(ownerPeerId, peerId) DO UPDATE SET epoch = excluded.epoch,
-               encPublicKey = excluded.encPublicKey""",
-            arrayOf(ownerPeerId, peerId, epoch, encPublicKey)
-        )
+               ON CONFLICT(ownerPeerId, peerId) DO UPDATE SET epoch = excluded.epoch, encPublicKey = excluded.encPublicKey""",
+            arrayOf(ownerPeerId, peerId, epoch, encPublicKey))
         return true
     }
 
-    /** Registra que [peerId] ya conoce mi clave de la época [epoch]. */
-    fun marcarEpochConfirmado(ownerPeerId: String, peerId: String, epoch: Int) {
-        this.getWritableDatabase(dbPassphrase).execSQL(
-            "UPDATE clave_par SET miEpochConfirmado = MAX(miEpochConfirmado, ?) WHERE ownerPeerId = ? AND peerId = ?",
-            arrayOf(epoch, ownerPeerId, peerId)
-        )
-    }
+    fun marcarEpochConfirmado(ownerPeerId: String, peerId: String, epoch: Int) = db().execSQL(
+        "UPDATE clave_par SET miEpochConfirmado = MAX(miEpochConfirmado, ?) WHERE ownerPeerId = ? AND peerId = ?",
+        arrayOf(epoch, ownerPeerId, peerId))
 
-    /** Pares que aún no conocen mi clave de la época [epoch] (hay que enviarles KEY_UPDATE). */
-    fun obtenerParesSinConfirmar(ownerPeerId: String, epoch: Int): List<String> {
-        val cursor = this.getReadableDatabase(dbPassphrase).rawQuery(
-            "SELECT peerId FROM clave_par WHERE ownerPeerId = ? AND miEpochConfirmado < ?",
-            arrayOf(ownerPeerId, epoch.toString())
-        )
-        return try {
-            buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
-        } finally { cursor.close() }
-    }
+    fun obtenerParesSinConfirmar(ownerPeerId: String, epoch: Int): List<String> = consulta(
+        "SELECT peerId FROM clave_par WHERE ownerPeerId = ? AND miEpochConfirmado < ?",
+        arrayOf(ownerPeerId, epoch.toString())) { it.getString(0) }
 
-    /** Época más antigua de mi clave que algún par aún puede usar (null si no hay pares). */
     fun minEpochConfirmado(ownerPeerId: String): Int? {
-        val cursor = this.getReadableDatabase(dbPassphrase).rawQuery(
-            "SELECT MIN(miEpochConfirmado) FROM clave_par WHERE ownerPeerId = ?",
-            arrayOf(ownerPeerId)
-        )
-        return try {
-            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getInt(0) else null
-        } finally { cursor.close() }
+        val c = db().rawQuery("SELECT MIN(miEpochConfirmado) FROM clave_par WHERE ownerPeerId = ?", arrayOf(ownerPeerId))
+        return try { if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else null } finally { c.close() }
     }
 
-    /** Revoca la relación criptográfica con un par (ya no se puede cifrar para él). */
-    fun borrarClavePar(ownerPeerId: String, peerId: String) {
-        this.getWritableDatabase(dbPassphrase).execSQL(
-            "DELETE FROM clave_par WHERE ownerPeerId = ? AND peerId = ?",
-            arrayOf(ownerPeerId, peerId)
-        )
-    }
+    fun borrarClavePar(ownerPeerId: String, peerId: String) =
+        db().execSQL("DELETE FROM clave_par WHERE ownerPeerId = ? AND peerId = ?", arrayOf(ownerPeerId, peerId))
 
-    /** PACIENTE: el cuidador le desvincula → se borra del directorio y se revoca su clave. */
-    fun desvincularCuidador(doctorPeerId: String, ownerPeerId: String) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        db.execSQL(
-            "DELETE FROM medico_vinculado WHERE doctorPeerId = ? AND ownerPeerId = ?",
-            arrayOf(doctorPeerId, ownerPeerId)
-        )
-        borrarClavePar(ownerPeerId, doctorPeerId)
-        Log.i("P2P_TFG", "[DB] Cuidador desvinculado: $doctorPeerId de owner=$ownerPeerId")
-    }
+    // ══ CÓDIGOS DE VINCULACIÓN ════════════════════════════════════
 
-    /** Guarda un código de vinculación nuevo y limpia los caducados. */
     fun guardarCodigoVinculacion(ownerPeerId: String, token: String, expiresAt: Long) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        db.execSQL("DELETE FROM codigo_vinculacion WHERE expiresAt < ?", arrayOf(System.currentTimeMillis()))
-        db.execSQL(
-            "INSERT INTO codigo_vinculacion (token, ownerPeerId, expiresAt) VALUES (?, ?, ?)",
-            arrayOf(token, ownerPeerId, expiresAt)
-        )
+        db().execSQL("DELETE FROM codigo_vinculacion WHERE expiresAt < ?", arrayOf(System.currentTimeMillis()))
+        db().execSQL("INSERT INTO codigo_vinculacion (token, ownerPeerId, expiresAt) VALUES (?, ?, ?)",
+            arrayOf(token, ownerPeerId, expiresAt))
     }
+
+    /** Consume el código con un único DELETE: solo afecta si existe, es de este usuario y no ha caducado. */
+    fun consumirCodigoVinculacion(ownerPeerId: String, token: String, ahora: Long): Boolean =
+        db().delete("codigo_vinculacion", "token = ? AND ownerPeerId = ? AND expiresAt >= ?",
+            arrayOf(token, ownerPeerId, ahora.toString())) == 1
+
+    // ══ COLA DE ENVÍO (cola_envio) ════════════════════════════════
+
+    data class MensajeCola(val msgId: String, val destPeerId: String, val tipoMensaje: String,
+                           val contenido: String, val creadoEn: Long)
+
+    fun encolarMensaje(ownerPeerId: String, msgId: String, destPeerId: String, tipoMensaje: String, contenido: String) {
+        val ahora = System.currentTimeMillis()
+        db().execSQL(
+            """INSERT INTO cola_envio (ownerPeerId, msgId, destPeerId, tipoMensaje, contenido, estado, creadoEn, modificadoEn)
+               VALUES (?, ?, ?, ?, ?, 'PENDIENTE', ?, ?)""",
+            arrayOf(ownerPeerId, msgId, destPeerId, tipoMensaje, contenido, ahora, ahora))
+    }
+
+    fun obtenerMensajesPendientes(ownerPeerId: String): List<MensajeCola> = consulta(
+        """SELECT msgId, destPeerId, tipoMensaje, contenido, creadoEn FROM cola_envio
+           WHERE ownerPeerId = ? AND estado = 'PENDIENTE' ORDER BY creadoEn, id""",
+        arrayOf(ownerPeerId)) { MensajeCola(it.getString(0), it.getString(1), it.getString(2), it.getString(3), it.getLong(4)) }
+
+    fun contarMensajesPendientes(ownerPeerId: String): Int {
+        val c = db().rawQuery("SELECT COUNT(*) FROM cola_envio WHERE ownerPeerId = ? AND estado = 'PENDIENTE'", arrayOf(ownerPeerId))
+        return try { if (c.moveToFirst()) c.getInt(0) else 0 } finally { c.close() }
+    }
+
+    /** Cambia el estado (ENTREGADO, RECHAZADO…) o, con el mismo estado, cuenta un reintento. */
+    fun actualizarEstadoMensaje(msgId: String, estado: String) = db().execSQL(
+        "UPDATE cola_envio SET estado = ?, intentos = intentos + 1, modificadoEn = ? WHERE msgId = ?",
+        arrayOf(estado, System.currentTimeMillis(), msgId))
+
+    fun expirarMensajesPendientes(ownerPeerId: String, creadosAntesDe: Long): Int {
+        val v = ContentValues().apply { put("estado", "CADUCADO"); put("modificadoEn", System.currentTimeMillis()) }
+        return db().update("cola_envio", v, "ownerPeerId = ? AND estado = 'PENDIENTE' AND creadoEn < ?",
+            arrayOf(ownerPeerId, creadosAntesDe.toString()))
+    }
+
+    /** Anula los mensajes de un tipo aún pendientes para un destinatario. */
+    fun cancelarMensajesPendientes(ownerPeerId: String, destPeerId: String, tipoMensaje: String) = db().execSQL(
+        """UPDATE cola_envio SET estado = 'CANCELADO', modificadoEn = ?
+           WHERE ownerPeerId = ? AND destPeerId = ? AND tipoMensaje = ? AND estado = 'PENDIENTE'""",
+        arrayOf(System.currentTimeMillis(), ownerPeerId, destPeerId, tipoMensaje))
+
+    /** Anula todo lo pendiente para un destinatario que ya no está vinculado. */
+    fun cancelarPendientesA(ownerPeerId: String, destPeerId: String) = db().execSQL(
+        """UPDATE cola_envio SET estado = 'CANCELADO', modificadoEn = ?
+           WHERE ownerPeerId = ? AND destPeerId = ? AND estado = 'PENDIENTE'""",
+        arrayOf(System.currentTimeMillis(), ownerPeerId, destPeerId))
+
+    // ══ PAUTAS, TOMAS Y EVENTOS (firmados por su autor) ═══════════
+
+    /** Append-only: un registro ya guardado (mismo id) nunca se sobrescribe. */
+    fun insertarPauta(p: Pauta, contenidoFirmado: String, firma: String) = db().execSQL(
+        """INSERT OR IGNORE INTO pauta (id, pacientePeerId, autorPeerId, medicacion, dosis, intervaloHoras,
+           fechaInicio, fechaFin, contenidoFirmado, firma) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        arrayOf(p.id, p.pacientePeerId, p.autorPeerId, p.medicacion, p.dosis, p.intervaloHoras,
+            p.fechaInicio, p.fechaFin, contenidoFirmado, firma))
+
+    fun insertarToma(t: RegistroToma, contenidoFirmado: String, firma: String) = db().execSQL(
+        """INSERT OR IGNORE INTO toma (id, pautaId, pacientePeerId, autorPeerId, timestamp, dosisProgramada,
+           temperatura, sintomas, notas, contenidoFirmado, firma) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        arrayOf(t.id, t.pautaId, t.pacientePeerId, t.autorPeerId, t.timestamp, t.dosisProgramada,
+            t.temperatura, t.sintomas, t.notas, contenidoFirmado, firma))
+
+    fun insertarEvento(e: EventoClinico, contenidoFirmado: String, firma: String) = db().execSQL(
+        """INSERT OR IGNORE INTO evento_clinico (id, tipo, objetivoId, pacientePeerId, autorPeerId, timestamp,
+           motivo, contenidoFirmado, firma) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        arrayOf(e.id, e.tipo, e.objetivoId, e.pacientePeerId, e.autorPeerId, e.timestamp, e.motivo,
+            contenidoFirmado, firma))
+
+    fun autorDeToma(tomaId: String): String? = consulta(
+        "SELECT autorPeerId FROM toma WHERE id = ?", arrayOf(tomaId)) { it.getString(0) }.firstOrNull()
+
+    data class RegistroFirmadoDb(val tipo: String, val contenido: String, val firma: String, val autorPeerId: String)
 
     /**
-     * Consume el código de forma atómica: el DELETE solo afecta a una fila si
-     * existe, es de este usuario y no ha caducado. Un segundo uso devuelve false.
+     * Todo lo firmado de un paciente, para la sincronización inicial de un
+     * cuidador recién vinculado: primero pautas, luego tomas y por último eventos.
      */
-    fun consumirCodigoVinculacion(ownerPeerId: String, token: String, ahora: Long): Boolean =
-        this.getWritableDatabase(dbPassphrase).delete(
-            "codigo_vinculacion",
-            "token = ? AND ownerPeerId = ? AND expiresAt >= ?",
-            arrayOf(token, ownerPeerId, ahora.toString())
-        ) == 1
-
-    /** Purga msgIds más antiguos que la ventana de validez (esos sobres ya se rechazan por caducados). */
-    fun purgarMensajesRecibidos(anterioresA: Long) {
-        this.getWritableDatabase(dbPassphrase)
-            .execSQL("DELETE FROM mensaje_recibido WHERE receivedAt < ?", arrayOf(anterioresA))
+    fun obtenerRegistrosFirmadosDePaciente(pacientePeerId: String,
+                                           tipoPauta: String, tipoToma: String): List<RegistroFirmadoDb> {
+        val args = arrayOf(pacientePeerId)
+        return consulta("SELECT contenidoFirmado, firma, autorPeerId FROM pauta WHERE pacientePeerId = ?", args) {
+                RegistroFirmadoDb(tipoPauta, it.getString(0), it.getString(1), it.getString(2)) } +
+            consulta("SELECT contenidoFirmado, firma, autorPeerId FROM toma WHERE pacientePeerId = ? ORDER BY timestamp", args) {
+                RegistroFirmadoDb(tipoToma, it.getString(0), it.getString(1), it.getString(2)) } +
+            consulta("SELECT tipo, contenidoFirmado, firma, autorPeerId FROM evento_clinico WHERE pacientePeerId = ? ORDER BY timestamp", args) {
+                RegistroFirmadoDb(it.getString(0), it.getString(1), it.getString(2), it.getString(3)) }
     }
 
-    // ══════════════════════════════════════════════════════════════
-    // ══ MEDICACIONES Y PAUTAS (legacy) ══════════════════════════
-    // ══════════════════════════════════════════════════════════════
+    // Una pauta está suspendida si existe un evento SUSPENDER_PAUTA sobre ella (del mismo paciente).
+    private val noSuspendida = """NOT EXISTS (SELECT 1 FROM evento_clinico e
+        WHERE e.objetivoId = p.id AND e.tipo = '${TipoEvento.SUSPENDER_PAUTA}' AND e.pacientePeerId = p.pacientePeerId)"""
 
-    fun insertarMedicamento(med: com.alberto.medp2p_poc.data.model.Medicamento) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.execSQL(
-                "INSERT INTO medicamento (idMedicamento, nombreComercial, principleActivo, concentracionMg, stockActual) VALUES (?, ?, ?, ?, ?)",
-                arrayOf(med.idMedicamento, med.nombreComercial, med.principleActivo, med.concentracionMg, med.stockActual)
-            )
-        } finally {
-            // db.close()
-        }
-    }
+    // Una toma está anulada si su PROPIO autor registró un evento ANULAR_TOMA sobre ella.
+    private val noAnulada = """NOT EXISTS (SELECT 1 FROM evento_clinico e
+        WHERE e.objetivoId = t.id AND e.tipo = '${TipoEvento.ANULAR_TOMA}' AND e.autorPeerId = t.autorPeerId)"""
 
-    fun obtenerVademecum(): List<com.alberto.medp2p_poc.data.model.Medicamento> {
-        val lista = mutableListOf<com.alberto.medp2p_poc.data.model.Medicamento>()
-        val db = this.getReadableDatabase(dbPassphrase)
-        val cursor = db.rawQuery("SELECT * FROM medicamento ORDER BY nombreComercial ASC", null)
-        try {
-            if (cursor.moveToFirst()) {
-                do {
-                    lista.add(com.alberto.medp2p_poc.data.model.Medicamento(
-                        idMedicamento   = cursor.getString(0),
-                        nombreComercial = cursor.getString(1),
-                        principleActivo = cursor.getString(2) ?: "",
-                        concentracionMg = cursor.getFloat(3),
-                        stockActual     = cursor.getInt(4)
-                    ))
-                } while (cursor.moveToNext())
-            }
-        } finally {
-            cursor.close()
-            // db.close()
-        }
-        return lista
-    }
+    private fun filaPauta(c: Cursor) = Pauta(
+        id = c.getString(0), pacientePeerId = c.getString(1), autorPeerId = c.getString(2),
+        medicacion = c.getString(3), dosis = c.getString(4), intervaloHoras = c.getInt(5),
+        fechaInicio = c.getLong(6), fechaFin = c.getLong(7))
 
-    fun obtenerMedicacionesActivas(
-        pacientePeerId: String
-    ): List<com.alberto.medp2p_poc.ui.patients.detail.ActiveMedication> {
-        val lista = mutableListOf<com.alberto.medp2p_poc.ui.patients.detail.ActiveMedication>()
-        val db = this.getReadableDatabase(dbPassphrase)
-        val cursor = db.rawQuery(
-            """SELECT m.idMedicamento, m.nombreComercial, m.principleActivo,
-                      m.concentracionMg, m.stockActual,
-                      p.idPauta, p.intervaloHoras
-               FROM pauta_medica p
-               INNER JOIN medicamento m ON p.medicamentoId = m.idMedicamento
-               WHERE p.pacienteId = ?
-               ORDER BY m.nombreComercial ASC""".trimIndent(),
-            arrayOf(pacientePeerId)
-        )
-        try {
-            if (cursor.moveToFirst()) {
-                do {
-                    val med = com.alberto.medp2p_poc.data.model.Medicamento(
-                        idMedicamento   = cursor.getString(0),
-                        nombreComercial = cursor.getString(1),
-                        principleActivo = cursor.getString(2) ?: "",
-                        concentracionMg = cursor.getFloat(3),
-                        stockActual     = cursor.getInt(4)
-                    )
-                    val pauta = com.alberto.medp2p_poc.data.model.PautaMedica(
-                        idPauta        = cursor.getString(5),
-                        pacienteId     = pacientePeerId,
-                        medicamentoId  = med.idMedicamento,
-                        intervaloHoras = cursor.getInt(6)
-                    )
-                    lista.add(com.alberto.medp2p_poc.ui.patients.detail.ActiveMedication(
-                        medication    = med,
-                        prescription  = pauta,
-                        nextDoseLabel = "Cada ${pauta.intervaloHoras}h"
-                    ))
-                } while (cursor.moveToNext())
-            }
-        } finally {
-            cursor.close()
-            // db.close()
-        }
-        return lista
-    }
+    private val columnasPauta = "p.id, p.pacientePeerId, p.autorPeerId, p.medicacion, p.dosis, p.intervaloHoras, p.fechaInicio, p.fechaFin"
 
-    fun insertarPautaMedica(pauta: com.alberto.medp2p_poc.data.model.PautaMedica) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.execSQL(
-                "INSERT INTO pauta_medica (idPauta, pacienteId, medicamentoId, intervaloHoras) VALUES (?, ?, ?, ?)",
-                arrayOf(pauta.idPauta, pauta.pacienteId, pauta.medicamentoId, pauta.intervaloHoras)
-            )
-        } finally {
-            // db.close()
-        }
-    }
+    /** Pautas vigentes (no terminadas ni suspendidas) de un paciente. */
+    fun obtenerPautasActivas(pacientePeerId: String, ahora: Long = System.currentTimeMillis()): List<Pauta> = consulta(
+        "SELECT $columnasPauta FROM pauta p WHERE p.pacientePeerId = ? AND p.fechaFin >= ? AND $noSuspendida ORDER BY p.fechaFin",
+        arrayOf(pacientePeerId, ahora.toString()), ::filaPauta)
 
-    // ══════════════════════════════════════════════════════════════
-    // ══ SYNC LOG ════════════════════════════════════════════════
-    // ══════════════════════════════════════════════════════════════
+    data class PautaSuspendida(val pauta: Pauta, val suspendidaEn: Long, val autorPeerId: String, val motivo: String)
 
-    data class MensajeCola(
-        val msgId: String,
-        val destPeerId: String,
-        val tipoMensaje: String,
-        val contenido: String,
-        val timestampCreacion: Long
-    )
+    fun obtenerPautasSuspendidas(pacientePeerId: String): List<PautaSuspendida> = consulta(
+        """SELECT $columnasPauta, e.timestamp, e.autorPeerId, e.motivo FROM pauta p
+           JOIN evento_clinico e ON e.objetivoId = p.id AND e.tipo = '${TipoEvento.SUSPENDER_PAUTA}'
+                                 AND e.pacientePeerId = p.pacientePeerId
+           WHERE p.pacientePeerId = ? GROUP BY p.id ORDER BY e.timestamp DESC""",
+        arrayOf(pacientePeerId)) { PautaSuspendida(filaPauta(it), it.getLong(8), it.getString(9), it.getString(10)) }
 
-    /** Guarda un mensaje saliente en la cola como SEND_PENDING. */
-    fun encolarMensaje(
-        ownerPeerId: String, msgId: String, destPeerId: String, tipoMensaje: String,
-        contenido: String, tabla: String = "", registroId: String = ""
-    ) {
-        val ahora = System.currentTimeMillis()
-        this.getWritableDatabase(dbPassphrase).execSQL(
-            """INSERT INTO sync_log (ownerPeerId, msgId, destPeerId, tipoMensaje, contenido,
-                   tablaAfectada, registroAfectadoId, accion, timestampCreacion, timestampModificacion)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'SEND_PENDING', ?, ?)""",
-            arrayOf(ownerPeerId, msgId, destPeerId, tipoMensaje, contenido, tabla, registroId, ahora, ahora)
-        )
-    }
+    /** Pautas vigentes de todos los pacientes de un cuidador. */
+    private fun pautasActivasDeMisPacientes(ownerPeerId: String, ahora: Long): List<Pauta> = consulta(
+        """SELECT $columnasPauta FROM pauta p
+           JOIN paciente_vinculado pv ON pv.peerId = p.pacientePeerId AND pv.ownerPeerId = ?
+           WHERE p.fechaFin >= ? AND $noSuspendida ORDER BY p.medicacion""",
+        arrayOf(ownerPeerId, ahora.toString()), ::filaPauta)
 
-    /** Mensajes pendientes de envío, del más antiguo al más reciente. */
-    fun obtenerMensajesPendientes(ownerPeerId: String): List<MensajeCola> {
-        val cursor = this.getReadableDatabase(dbPassphrase).rawQuery(
-            """SELECT msgId, destPeerId, tipoMensaje, contenido, timestampCreacion FROM sync_log
-               WHERE ownerPeerId = ? AND accion = 'SEND_PENDING' ORDER BY timestampCreacion, logId""",
-            arrayOf(ownerPeerId)
-        )
-        return try {
-            buildList {
-                while (cursor.moveToNext()) add(MensajeCola(
-                    cursor.getString(0), cursor.getString(1), cursor.getString(2),
-                    cursor.getString(3), cursor.getLong(4)
-                ))
-            }
-        } finally { cursor.close() }
-    }
+    data class FilaTomaDosis(val autorPeerId: String, val timestamp: Long, val contenidoFirmado: String)
 
-    /** Cambia el estado de un mensaje (DELIVERED, REJECTED...) o, con el mismo estado, cuenta un reintento. */
-    fun actualizarEstadoMensaje(msgId: String, accion: String) {
-        this.getWritableDatabase(dbPassphrase).execSQL(
-            """UPDATE sync_log SET accion = ?, intentos = intentos + 1, timestampModificacion = ?
-               WHERE msgId = ?""",
-            arrayOf(accion, System.currentTimeMillis(), msgId)
-        )
-    }
+    /** Primera toma válida (no anulada) registrada para una dosis prevista. */
+    fun obtenerTomaDeDosis(pautaId: String, dosisProgramada: Long): FilaTomaDosis? = consulta(
+        """SELECT t.autorPeerId, t.timestamp, t.contenidoFirmado FROM toma t
+           WHERE t.pautaId = ? AND t.dosisProgramada = ? AND $noAnulada ORDER BY t.timestamp LIMIT 1""",
+        arrayOf(pautaId, dosisProgramada.toString())) { FilaTomaDosis(it.getString(0), it.getLong(1), it.getString(2)) }
+        .firstOrNull()
 
-    /** Anula los mensajes de un tipo aún pendientes para un destinatario (→ CANCELLED). */
-    fun cancelarMensajesPendientes(ownerPeerId: String, destPeerId: String, tipoMensaje: String) {
-        this.getWritableDatabase(dbPassphrase).execSQL(
-            """UPDATE sync_log SET accion = 'CANCELLED', timestampModificacion = ?
-               WHERE ownerPeerId = ? AND destPeerId = ? AND tipoMensaje = ? AND accion = 'SEND_PENDING'""",
-            arrayOf(System.currentTimeMillis(), ownerPeerId, destPeerId, tipoMensaje)
-        )
-    }
-
-    /** Pendientes demasiado antiguos (el receptor ya los rechazaría por caducados) → EXPIRED. */
-    fun expirarMensajesPendientes(ownerPeerId: String, creadosAntesDe: Long): Int =
-        this.getWritableDatabase(dbPassphrase).let { db ->
-            val values = android.content.ContentValues().apply {
-                put("accion", "EXPIRED")
-                put("timestampModificacion", System.currentTimeMillis())
-            }
-            db.update("sync_log", values,
-                "ownerPeerId = ? AND accion = 'SEND_PENDING' AND timestampCreacion < ?",
-                arrayOf(ownerPeerId, creadosAntesDe.toString()))
+    /**
+     * Alertas: para cada pauta vigente de mis pacientes, la dosis prevista que
+     * toca ahora si todavía no hay ninguna toma válida registrada para ella.
+     */
+    fun obtenerAlertasPendientes(ownerPeerId: String, ahora: Long = System.currentTimeMillis()): List<AlertaDosis> =
+        pautasActivasDeMisPacientes(ownerPeerId, ahora).mapNotNull { p ->
+            val dosis = DosisProgramada.actual(p, ahora) ?: return@mapNotNull null
+            if (obtenerTomaDeDosis(p.id, dosis) != null) null else AlertaDosis(p, dosis)
         }
 
-    /** Número de mensajes aún pendientes (para mostrarlo en la interfaz). */
-    fun contarMensajesPendientes(ownerPeerId: String): Int {
-        val cursor = this.getReadableDatabase(dbPassphrase).rawQuery(
-            "SELECT COUNT(*) FROM sync_log WHERE ownerPeerId = ? AND accion = 'SEND_PENDING'",
-            arrayOf(ownerPeerId)
-        )
-        return try { if (cursor.moveToFirst()) cursor.getInt(0) else 0 } finally { cursor.close() }
+    /**
+     * Horas de las próximas dosis aún sin registrar (para los recordatorios
+     * locales). [esCuidador]: las de mis pacientes; si no, las mías como paciente.
+     */
+    fun proximasDosis(ownerPeerId: String, esCuidador: Boolean, desde: Long, hasta: Long): List<Long> {
+        val pautas = if (esCuidador) pautasActivasDeMisPacientes(ownerPeerId, desde)
+                     else obtenerPautasActivas(ownerPeerId, desde)
+        return pautas.flatMap { p ->
+            DosisProgramada.entre(p, desde, hasta).filter { obtenerTomaDeDosis(p.id, it) == null }
+        }.distinct().sorted()
     }
 
-    // ══════════════════════════════════════════════════════════════
-    // ══ REGISTROS FIRMADOS POR SU AUTOR ═════════════════════════
-    // ══════════════════════════════════════════════════════════════
+    /** Dosis previstas registradas más de una vez (sin contar anuladas): posible sobredosificación. */
+    fun obtenerConflictosDosis(ownerPeerId: String, desde: Long): List<ConflictoDosis> = consulta(
+        """SELECT t.pautaId, t.pacientePeerId, p.medicacion, t.dosisProgramada, COUNT(*) FROM toma t
+           JOIN pauta p ON p.id = t.pautaId
+           JOIN paciente_vinculado pv ON pv.peerId = t.pacientePeerId AND pv.ownerPeerId = ?
+           WHERE t.dosisProgramada > 0 AND t.dosisProgramada >= ? AND $noAnulada
+           GROUP BY t.pautaId, t.dosisProgramada HAVING COUNT(*) > 1 ORDER BY t.dosisProgramada DESC""",
+        arrayOf(ownerPeerId, desde.toString())) {
+        ConflictoDosis(it.getString(0), it.getString(1), it.getString(2), it.getLong(3), it.getInt(4))
+    }
 
-    /** Fila del historial de tomas: suministro + datos de su pauta + contenido firmado por su autor. */
     data class FilaToma(
         val id: String, val pautaId: String, val medicacion: String, val dosis: String,
-        val intervaloHoras: Int, val timestamp: Long, val administradoPorPeerId: String,
+        val intervaloHoras: Int, val timestamp: Long, val autorPeerId: String,
         val temperatura: Float?, val sintomas: String?, val notas: String?,
-        val contenidoFirmado: String, val firma: String, val dosisProgramada: Long
+        val contenidoFirmado: String, val firma: String, val dosisProgramada: Long,
+        val anulada: Boolean, val motivoAnulacion: String
     )
 
     /** Todas las tomas de un paciente, de la más reciente a la más antigua (RF-08). */
-    fun obtenerHistorialTomas(patientPeerId: String): List<FilaToma> {
-        val cursor = this.getReadableDatabase(dbPassphrase).rawQuery(
-            """SELECT rs.id, rs.pautaId, COALESCE(p.medicacion, 'Pauta desconocida'), COALESCE(p.dosis, ''),
-                      COALESCE(p.intervaloHoras, 24), rs.timestampSuministro, rs.doctorAdministeredPeerId,
-                      rs.temperatura, rs.sintomas, rs.notas, rs.contenidoFirmado, rs.firma, rs.dosisProgramada
-               FROM registro_suministro rs
-               LEFT JOIN pauta_medica_v2 p ON p.id = rs.pautaId
-               WHERE rs.patientPeerId = ?
-               ORDER BY rs.timestampSuministro DESC""",
-            arrayOf(patientPeerId)
-        )
-        return try {
-            buildList {
-                while (cursor.moveToNext()) add(FilaToma(
-                    id = cursor.getString(0), pautaId = cursor.getString(1),
-                    medicacion = cursor.getString(2), dosis = cursor.getString(3),
-                    intervaloHoras = cursor.getInt(4), timestamp = cursor.getLong(5),
-                    administradoPorPeerId = cursor.getString(6),
-                    temperatura = if (cursor.isNull(7)) null else cursor.getFloat(7),
-                    sintomas = cursor.getString(8), notas = cursor.getString(9),
-                    contenidoFirmado = cursor.getString(10), firma = cursor.getString(11),
-                    dosisProgramada = cursor.getLong(12)
-                ))
-            }
-        } finally { cursor.close() }
+    fun obtenerHistorialTomas(pacientePeerId: String): List<FilaToma> = consulta(
+        """SELECT t.id, t.pautaId, COALESCE(p.medicacion, 'Pauta desconocida'), COALESCE(p.dosis, ''),
+                  COALESCE(p.intervaloHoras, 24), t.timestamp, t.autorPeerId, t.temperatura, t.sintomas, t.notas,
+                  t.contenidoFirmado, t.firma, t.dosisProgramada, e.id, COALESCE(e.motivo, '')
+           FROM toma t
+           LEFT JOIN pauta p ON p.id = t.pautaId
+           LEFT JOIN evento_clinico e ON e.objetivoId = t.id AND e.tipo = '${TipoEvento.ANULAR_TOMA}'
+                                     AND e.autorPeerId = t.autorPeerId
+           WHERE t.pacientePeerId = ? GROUP BY t.id ORDER BY t.timestamp DESC""",
+        arrayOf(pacientePeerId)) { c ->
+        FilaToma(c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getInt(4), c.getLong(5),
+            c.getString(6), if (c.isNull(7)) null else c.getFloat(7), c.textoONull(8), c.textoONull(9),
+            c.getString(10), c.getString(11), c.getLong(12), !c.isNull(13), c.getString(14))
     }
 
-    /** Pauta o suministro tal y como lo firmó su autor (para reenviarlo a otros cuidadores). */
-    data class RegistroFirmadoDb(val tipo: String, val contenido: String, val firma: String, val autorPeerId: String)
+    // ══ NOTAS CLÍNICAS ════════════════════════════════════════════
 
-    fun guardarFirmaPauta(pautaId: String, contenidoFirmado: String, firma: String) {
-        this.getWritableDatabase(dbPassphrase).execSQL(
-            "UPDATE pauta_medica_v2 SET contenidoFirmado = ?, firma = ? WHERE id = ? AND firma = ''",
-            arrayOf(contenidoFirmado, firma, pautaId)
-        )
+    fun guardarNota(n: NotaClinica, ownerPeerId: String) = db().execSQL(
+        """INSERT OR IGNORE INTO nota_clinica (id, ownerPeerId, pacientePeerId, texto, timestamp, esMia, autorNombre)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        arrayOf(n.id, ownerPeerId, n.pacientePeerId, n.texto, n.timestamp, if (n.esMia) 1 else 0, n.autorNombre))
+
+    fun obtenerNotas(pacientePeerId: String, ownerPeerId: String): List<NotaClinica> = consulta(
+        """SELECT id, pacientePeerId, texto, timestamp, esMia, autorNombre FROM nota_clinica
+           WHERE pacientePeerId = ? AND ownerPeerId = ? ORDER BY timestamp""",
+        arrayOf(pacientePeerId, ownerPeerId)) {
+        NotaClinica(it.getString(0), it.getString(1), it.getString(2), it.getLong(3), it.getInt(4) == 1, it.getString(5))
     }
 
-    fun guardarFirmaSuministro(suministroId: String, contenidoFirmado: String, firma: String) {
-        this.getWritableDatabase(dbPassphrase).execSQL(
-            "UPDATE registro_suministro SET contenidoFirmado = ?, firma = ? WHERE id = ? AND firma = ''",
-            arrayOf(contenidoFirmado, firma, suministroId)
-        )
-    }
+    // ══ CACHÉ DE MEDICAMENTOS (código de barras → nombre) ═════════
 
-    /**
-     * Todas las pautas y suministros firmados de un paciente, pautas primero.
-     * Se usa para la sincronización inicial de un cuidador recién vinculado.
-     */
-    fun obtenerRegistrosFirmadosDePaciente(patientPeerId: String, tipoPauta: String, tipoSuministro: String): List<RegistroFirmadoDb> {
-        val db = this.getReadableDatabase(dbPassphrase)
-        val lista = mutableListOf<RegistroFirmadoDb>()
-        listOf(
-            Triple("pauta_medica_v2", "doctorCreatorPeerId", tipoPauta),
-            Triple("registro_suministro", "doctorAdministeredPeerId", tipoSuministro)
-        ).forEach { (tabla, columnaAutor, tipo) ->
-            val cursor = db.rawQuery(
-                "SELECT contenidoFirmado, firma, $columnaAutor FROM $tabla WHERE patientPeerId = ? AND firma != ''",
-                arrayOf(patientPeerId)
-            )
-            try {
-                while (cursor.moveToNext()) lista.add(
-                    RegistroFirmadoDb(tipo, cursor.getString(0), cursor.getString(1), cursor.getString(2))
-                )
-            } finally { cursor.close() }
-        }
-        return lista
-    }
+    fun obtenerNombreMedicamentoLocal(codigoBarras: String): String? = consulta(
+        "SELECT nombre FROM medicamento WHERE codigoBarras = ?", arrayOf(codigoBarras)) { it.getString(0) }.firstOrNull()
 
-    // ══════════════════════════════════════════════════════════════
-    // ══ PAUTAS MÉDICAS v2 (MÓDULO 8 — v5) ══════════════════════
-    // ══════════════════════════════════════════════════════════════
-
-    fun insertarPautaMedicaV2(pauta: com.alberto.medp2p_poc.data.model.PautaMedicaV2) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.execSQL(
-                // Append-only: una pauta ya registrada (mismo id) nunca se sobrescribe
-                """INSERT OR IGNORE INTO pauta_medica_v2
-                   (id, patientPeerId, doctorCreatorPeerId, medicacion, dosis, intervaloHoras, fechaInicio, fechaFin)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                arrayOf(
-                    pauta.id, pauta.patientPeerId, pauta.doctorCreatorPeerId,
-                    pauta.medicacion, pauta.dosis, pauta.intervaloHoras, // <-- CORREGIDO
-                    pauta.fechaInicio, pauta.fechaFin
-                )
-            )
-            Log.i("P2P_TFG", "[DB] PautaMedicaV2 insertada: ${pauta.medicacion} → ${pauta.patientPeerId.take(12)}")
-        } finally {
-            // db.close()
-        }
-    }
-
-    fun insertarRegistroSuministro(registro: com.alberto.medp2p_poc.data.model.RegistroSuministro) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.execSQL(
-                // Append-only e idempotente: un suministro repetido (mismo id) se ignora
-                """INSERT OR IGNORE INTO registro_suministro
-                    (id, pautaId, patientPeerId, doctorAdministeredPeerId, timestampSuministro, temperatura, sintomas, notas, dosisProgramada)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                arrayOf(
-                    registro.id, registro.pautaId, registro.patientPeerId,
-                    registro.doctorAdministeredPeerId, registro.timestampSuministro,
-                    registro.temperatura, registro.sintomas, registro.notas, registro.dosisProgramada
-                )
-            )
-            Log.i("P2P_TFG", "[DB] Suministro registrado: pauta=${registro.pautaId.take(8)}")
-        } finally {
-            // db.close()
-        }
-    }
-
-    // QUERY COMPLEJA: pautas activas HOY de pacientes del doctor,
-    // excluyendo las que ya tienen suministro registrado hoy.
-    /**
-     * Alertas por dosis programada: para cada pauta vigente de mis pacientes, la
-     * dosis prevista que toca ahora (DosisProgramada), si todavía no hay ninguna
-     * toma registrada para ella. Antes se comprobaba si había alguna toma "hoy",
-     * lo que con pautas de menos de 24 h ocultaba el resto de dosis del día.
-     */
-    fun obtenerAlertasPendientes(
-        ownerPeerId: String,
-        ahora: Long = System.currentTimeMillis()
-    ): List<com.alberto.medp2p_poc.data.model.AlertaDosis> {
-        val pautas = mutableListOf<com.alberto.medp2p_poc.data.model.PautaMedicaV2>()
-        val cursor = this.getReadableDatabase(dbPassphrase).rawQuery("""
-            SELECT p.id, p.patientPeerId, p.doctorCreatorPeerId,
-                   p.medicacion, p.dosis, p.intervaloHoras, p.fechaInicio, p.fechaFin
-            FROM pauta_medica_v2 p
-            INNER JOIN paciente_clinico pc
-                ON pc.peerId = p.patientPeerId AND pc.ownerPeerId = ?
-            WHERE p.fechaFin >= ?
-            ORDER BY p.medicacion ASC
-        """.trimIndent(), arrayOf(ownerPeerId, ahora.toString()))
-        try {
-            while (cursor.moveToNext()) {
-                pautas.add(com.alberto.medp2p_poc.data.model.PautaMedicaV2(
-                    id = cursor.getString(0), patientPeerId = cursor.getString(1),
-                    doctorCreatorPeerId = cursor.getString(2), medicacion = cursor.getString(3),
-                    dosis = cursor.getString(4), intervaloHoras = cursor.getInt(5),
-                    fechaInicio = cursor.getLong(6), fechaFin = cursor.getLong(7)
-                ))
-            }
-        } finally { cursor.close() }
-        return pautas.mapNotNull { p ->
-            val dosis = com.alberto.medp2p_poc.data.model.DosisProgramada.actual(p, ahora) ?: return@mapNotNull null
-            if (obtenerTomaDeDosis(p.id, dosis) != null) null
-            else com.alberto.medp2p_poc.data.model.AlertaDosis(p, dosis)
-        }
-    }
-
-    /** Primera toma ya registrada para una dosis prevista: (quién, cuándo, contenido firmado). */
-    data class FilaTomaDosis(val administradoPorPeerId: String, val timestamp: Long, val contenidoFirmado: String)
-
-    fun obtenerTomaDeDosis(pautaId: String, dosisProgramada: Long): FilaTomaDosis? {
-        val cursor = this.getReadableDatabase(dbPassphrase).rawQuery(
-            """SELECT doctorAdministeredPeerId, timestampSuministro, contenidoFirmado FROM registro_suministro
-               WHERE pautaId = ? AND dosisProgramada = ? ORDER BY timestampSuministro LIMIT 1""",
-            arrayOf(pautaId, dosisProgramada.toString())
-        )
-        return try {
-            if (cursor.moveToFirst()) FilaTomaDosis(cursor.getString(0), cursor.getLong(1), cursor.getString(2)) else null
-        } finally { cursor.close() }
-    }
-
-    /**
-     * Dosis previstas registradas más de una vez (posible sobredosificación) para
-     * los pacientes de este cuidador, desde [desde].
-     */
-    fun obtenerConflictosDosis(ownerPeerId: String, desde: Long): List<com.alberto.medp2p_poc.data.model.ConflictoDosis> {
-        val cursor = this.getReadableDatabase(dbPassphrase).rawQuery("""
-            SELECT rs.pautaId, rs.patientPeerId, p.medicacion, rs.dosisProgramada, COUNT(*)
-            FROM registro_suministro rs
-            INNER JOIN pauta_medica_v2 p ON p.id = rs.pautaId
-            INNER JOIN paciente_clinico pc ON pc.peerId = rs.patientPeerId AND pc.ownerPeerId = ?
-            WHERE rs.dosisProgramada > 0 AND rs.dosisProgramada >= ?
-            GROUP BY rs.pautaId, rs.dosisProgramada
-            HAVING COUNT(*) > 1
-            ORDER BY rs.dosisProgramada DESC
-        """.trimIndent(), arrayOf(ownerPeerId, desde.toString()))
-        return try {
-            buildList {
-                while (cursor.moveToNext()) add(com.alberto.medp2p_poc.data.model.ConflictoDosis(
-                    cursor.getString(0), cursor.getString(1), cursor.getString(2), cursor.getLong(3), cursor.getInt(4)))
-            }
-        } finally { cursor.close() }
-    }
-
-    /**
-     * Último contacto confirmado con el dispositivo de un paciente (un acuse
-     * firmado suyo o un mensaje suyo). Por ese dispositivo llegan las tomas de
-     * los demás cuidadores, así que indica lo actualizada que está la información.
-     */
-    fun actualizarUltimoContacto(ownerPeerId: String, peerId: String, timestamp: Long) {
-        this.getWritableDatabase(dbPassphrase).execSQL(
-            "UPDATE paciente_clinico SET lastSyncAt = ? WHERE ownerPeerId = ? AND peerId = ?",
-            arrayOf(timestamp, ownerPeerId, peerId)
-        )
-    }
-
-    // ══════════════════════════════════════════════════════════════
-    // ══ LEGACY ══════════════════════════════════════════════════
-    // ══════════════════════════════════════════════════════════════
-
-    fun registrarMiPerfilLocal(peerId: String, nombre: String, esCuidador: Boolean) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.execSQL(
-                "INSERT INTO usuario (peerId, nombre, fechaRegistro) VALUES (?, ?, ?)",
-                arrayOf(peerId, nombre, System.currentTimeMillis())
-            )
-            if (esCuidador)
-                db.execSQL("INSERT INTO cuidador (usuarioPeerId, nivelPermisos) VALUES (?, ?)", arrayOf(peerId, 1))
-            else
-                db.execSQL("INSERT INTO paciente (usuarioPeerId) VALUES (?)", arrayOf(peerId))
-        } finally {
-            // db.close()
-        }
-    }
-
-    fun obtenerTodosLosPacientes(): List<com.alberto.medp2p_poc.Paciente> {
-        val lista = mutableListOf<com.alberto.medp2p_poc.Paciente>()
-        val db = this.getReadableDatabase(dbPassphrase)
-        val cursor = db.rawQuery(
-            "SELECT u.peerId, u.nombre FROM paciente p INNER JOIN usuario u ON p.usuarioPeerId = u.peerId",
-            null
-        )
-        try {
-            if (cursor.moveToFirst()) {
-                do {
-                    lista.add(com.alberto.medp2p_poc.Paciente(
-                        alias        = cursor.getString(1),
-                        peerIdGlobal = cursor.getString(0)
-                    ))
-                } while (cursor.moveToNext())
-            }
-        } finally {
-            cursor.close()
-            // db.close()
-        }
-        return lista
-    }
-
-    fun vincularPacienteExterno(peerId: String, alias: String) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.beginTransaction()
-            db.execSQL(
-                "INSERT OR IGNORE INTO usuario (peerId, nombre, fechaRegistro) VALUES (?, ?, ?)",
-                arrayOf(peerId, alias, System.currentTimeMillis())
-            )
-            db.execSQL("INSERT OR IGNORE INTO paciente (usuarioPeerId) VALUES (?)", arrayOf(peerId))
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-            // db.close()
-        }
-    }
-
-    fun obtenerPautasActivasPorPaciente(
-        patientPeerId: String,
-        ownerPeerId: String
-    ): List<com.alberto.medp2p_poc.data.model.PautaMedicaV2> {
-        val lista = mutableListOf<com.alberto.medp2p_poc.data.model.PautaMedicaV2>()
-        val db    = this.getReadableDatabase(dbPassphrase)
-        val ahora = System.currentTimeMillis()
-
-        android.util.Log.d("P2P_DEBUG", "[DB] Buscando pautas directas para patientPeerId=$patientPeerId")
-
-        // Sustituido frecuenciaDiaria por intervaloHoras
-        val cursor = db.rawQuery("""
-        SELECT id, patientPeerId, doctorCreatorPeerId,
-               medicacion, dosis, intervaloHoras, fechaInicio, fechaFin
-        FROM pauta_medica_v2
-        WHERE patientPeerId = ?
-          AND fechaFin >= ?
-        ORDER BY fechaFin ASC
-    """.trimIndent(),
-            arrayOf(patientPeerId, ahora.toString())
-        )
-
-        try {
-            if (cursor.moveToFirst()) {
-                do {
-                    val pauta = com.alberto.medp2p_poc.data.model.PautaMedicaV2(
-                        id                  = cursor.getString(0),
-                        patientPeerId       = cursor.getString(1),
-                        doctorCreatorPeerId = cursor.getString(2),
-                        medicacion          = cursor.getString(3),
-                        dosis               = cursor.getString(4),
-                        intervaloHoras      = cursor.getInt(5), // <-- CAMBIADO: Antes frecuenciaDiaria
-                        fechaInicio         = cursor.getLong(6),
-                        fechaFin            = cursor.getLong(7)
-                    )
-                    lista.add(pauta)
-                    android.util.Log.d("P2P_DEBUG", "[DB] ✅ Pauta encontrada: ${pauta.medicacion}")
-                } while (cursor.moveToNext())
-            } else {
-                android.util.Log.w("P2P_DEBUG", "[DB] ⚠️ No hay pautas en la tabla pauta_medica_v2 para este paciente.")
-            }
-        } finally {
-            cursor.close()
-        }
-        return lista
-    }
-
-    fun actualizarFotoPaciente(peerId: String, ownerPeerId: String, photoUri: String) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.execSQL(
-                "UPDATE paciente_clinico SET photoUri = ? WHERE peerId = ? AND ownerPeerId = ?",
-                arrayOf(photoUri, peerId, ownerPeerId)
-            )
-            Log.d("P2P_TFG", "[DB] Foto actualizada para el paciente $peerId")
-        } finally {
-            // db.close()
-        }
-    }
-    fun eliminarCuentaCompleta(peerId: String) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.beginTransaction()
-            db.execSQL("DELETE FROM auth_profile WHERE peerId = ?", arrayOf(peerId))
-            db.execSQL("DELETE FROM medico_vinculado WHERE ownerPeerId = ?", arrayOf(peerId))
-            db.execSQL("DELETE FROM historial_clinico WHERE ownerPeerId = ?", arrayOf(peerId))
-            db.execSQL("DELETE FROM paciente_clinico WHERE ownerPeerId = ?", arrayOf(peerId))
-            db.execSQL("DELETE FROM clave_par WHERE ownerPeerId = ?", arrayOf(peerId))
-            db.setTransactionSuccessful()
-            Log.i("P2P_TFG", "[DB] Cuenta eliminada: $peerId")
-        } finally {
-            db.endTransaction()
-        }
-    }
-
-    fun desvincularPaciente(patientPeerId: String, ownerPeerId: String) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.execSQL(
-                "DELETE FROM paciente_clinico WHERE peerId = ? AND ownerPeerId = ?",
-                arrayOf(patientPeerId, ownerPeerId)
-            )
-            borrarClavePar(ownerPeerId, patientPeerId)
-            Log.i("P2P_TFG", "[DB] Paciente desvinculado: $patientPeerId de owner=$ownerPeerId")
-        } finally {
-            // db.close()
-        }
-    }
-    // ══════════════════════════════════════════════════════════════
-    // ══ DICCIONARIO LOCAL DE FÁRMACOS (Offline-First) ═══════════
-    // ══════════════════════════════════════════════════════════════
-
-    /**
-     * Busca si un código de barras ya fue registrado previamente en la base de datos local.
-     * Esto permite que la app funcione sin conexión si el fármaco ya es conocido.
-     */
-    fun obtenerNombreMedicamentoLocal(codigoBarras: String): String? {
-        val db = this.getReadableDatabase(dbPassphrase)
-        val cursor = db.rawQuery(
-            "SELECT nombreComercial FROM medicamento WHERE idMedicamento = ? LIMIT 1",
-            arrayOf(codigoBarras)
-        )
-        return try {
-            if (cursor.moveToFirst()) {
-                cursor.getString(0)
-            } else {
-                null
-            }
-        } catch (e: Exception) {
-            Log.e("P2P_TFG", "[DB] Error buscando medicamento: ${e.message}")
-            null
-        } finally {
-            cursor.close()
-        }
-    }
-
-    /**
-     * Guarda un nuevo fármaco (obtenido de la API de CIMA o insertado a mano) en la base de datos local.
-     * Utiliza INSERT OR REPLACE por si el usuario actualiza el nombre de un código existente.
-     */
-    fun guardarMedicamentoLocal(codigoBarras: String, nombre: String) {
-        val db = this.getWritableDatabase(dbPassphrase)
-        try {
-            db.execSQL(
-                """INSERT OR REPLACE INTO medicamento 
-                   (idMedicamento, nombreComercial, principleActivo, concentracionMg, stockActual) 
-                   VALUES (?, ?, ?, ?, ?)""",
-                // Pasamos valores por defecto ("", 0.0f y 0) a los campos que no necesitamos para este flujo
-                arrayOf(codigoBarras, nombre, "", 0.0f, 0)
-            )
-            Log.i("P2P_TFG", "[DB] Fármaco registrado en caché local: $nombre ($codigoBarras)")
-        } catch (e: Exception) {
-            Log.e("P2P_TFG", "[DB] Error guardando medicamento: ${e.message}")
-        }
-    }
+    fun guardarMedicamentoLocal(codigoBarras: String, nombre: String) = db().execSQL(
+        "INSERT OR REPLACE INTO medicamento (codigoBarras, nombre) VALUES (?, ?)", arrayOf(codigoBarras, nombre))
 }

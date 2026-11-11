@@ -3,11 +3,9 @@ package com.alberto.medp2p_poc.data.model
 import java.util.UUID
 
 // ──────────────────────────────────────────────────────────────────────
-// JUSTIFICACIÓN ARQUITECTÓNICA:
-// El modelo Patient se enriquece con campos clínicos reales (alergias,
-// notas, fecha de vinculación) manteniendo el peerId como campo interno
-// invisible para la UI. El campo avatarColor permite generar un avatar
-// determinista por paciente sin almacenar imágenes pesadas en SQLite.
+// Paciente en el directorio del cuidador (tabla paciente_vinculado). El
+// peerId identifica su dispositivo y no se muestra en la interfaz.
+// avatarColorIndex da a cada paciente un color fijo sin guardar imágenes.
 // ──────────────────────────────────────────────────────────────────────
 
 data class Patient(

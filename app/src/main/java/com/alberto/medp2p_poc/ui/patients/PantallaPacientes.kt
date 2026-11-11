@@ -1,5 +1,7 @@
 package com.alberto.medp2p_poc.ui.patients
 
+import com.alberto.medp2p_poc.ui.nfc.LectorNfcDialog
+import com.alberto.medp2p_poc.ui.nfc.tieneNfc
 import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -45,18 +47,18 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 private object PatColors {
     val PrimaryBlue     = Color(0xFF005FB8)
     val PrimaryBlueDark = Color(0xFF003D7A)
-    val AccentMint      = Color(0xFF00C9A7)
+    val AccentMint      = Color(0xFF00796B)
     val SurfaceWhite    = Color(0xFFF8FAFE)
     val CardWhite       = Color(0xFFFFFFFF)
     val TextPrimary     = Color(0xFF1A1C2B)
-    val TextSecondary   = Color(0xFF6B7280)
+    val TextSecondary   = Color(0xFF5F6673)
     val DividerLight    = Color(0xFFE8EDF2)
-    val ErrorRed        = Color(0xFFDC3545)
-    val FavoriteGold    = Color(0xFFFFB800)
+    val ErrorRed        = Color(0xFFC62828)
+    val FavoriteGold    = Color(0xFFB45309)
 
     val AvatarPalette = listOf(
-        Color(0xFF005FB8), Color(0xFF00C9A7), Color(0xFF7C3AED),
-        Color(0xFFE65100), Color(0xFF2E7D32), Color(0xFFC62828),
+        Color(0xFF005FB8), Color(0xFF00796B), Color(0xFF6D28D9),
+        Color(0xFFB45309), Color(0xFF2E7D32), Color(0xFFC62828),
         Color(0xFF0277BD), Color(0xFF6D4C41),
     )
 }
@@ -75,6 +77,7 @@ fun PantallaPacientes(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showLinkDialog by remember { mutableStateOf(false) }
+    var showNfcDialog  by remember { mutableStateOf(false) }
     var fabExpanded    by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
@@ -89,6 +92,13 @@ fun PantallaPacientes(
     val scanner = remember(context) { GmsBarcodeScanning.getClient(context, scannerOptions) }
 
     LaunchedEffect(Unit) { viewModel.loadPatients() }
+
+    if (showNfcDialog) {
+        LectorNfcDialog(
+            onCodigo = { codigo -> showNfcDialog = false; scannedPeerId = codigo; showLinkDialog = true },
+            onDismiss = { showNfcDialog = false }
+        )
+    }
 
     Scaffold(
         /*topBar = {
@@ -136,6 +146,19 @@ fun PantallaPacientes(
                                 Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Añadir manualmente", fontSize = 13.sp)
+                            }
+                        }
+                        if (tieneNfc(context)) {
+                            SmallFloatingActionButton(
+                                onClick = { fabExpanded = false; showNfcDialog = true },
+                                containerColor = PatColors.PrimaryBlue,
+                                contentColor   = Color.White
+                            ) {
+                                Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Outlined.Nfc, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Acercar móviles (NFC)", fontSize = 13.sp)
+                                }
                             }
                         }
                         SmallFloatingActionButton(
@@ -247,7 +270,7 @@ private fun PatientListHeader(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
             Column {
-                Text("Mis Pacientes", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Text("Mis pacientes", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 Text(
                     "$totalCount vinculados" + if (searchQuery.isNotEmpty()) " · $filteredCount resultados" else "",
                     fontSize = 13.sp, color = Color.White.copy(alpha = 0.7f)
@@ -274,7 +297,7 @@ private fun PatientListHeader(
         OutlinedTextField(
             value       = searchQuery,
             onValueChange = onSearchChange,
-            placeholder = { Text("Buscar por nombre o alergia...", color = Color.White.copy(alpha = 0.5f), fontSize = 14.sp) },
+            placeholder = { Text("Buscar por nombre o alergia…", color = Color.White.copy(alpha = 0.8f), fontSize = 14.sp) },
             leadingIcon = { Icon(Icons.Outlined.Search, null, tint = Color.White.copy(alpha = 0.7f)) },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
@@ -392,7 +415,7 @@ private fun PatientCard(
                     )
                     if (patient.isFavorite) {
                         Spacer(Modifier.width(6.dp))
-                        Icon(Icons.Filled.Favorite, null,
+                        Icon(Icons.Filled.Favorite, "Favorito",
                             modifier = Modifier.size(14.dp), tint = PatColors.FavoriteGold)
                     }
                 }
@@ -400,10 +423,10 @@ private fun PatientCard(
                 if (patient.allergies.isNotBlank()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.Warning, null,
-                            modifier = Modifier.size(13.dp), tint = PatColors.ErrorRed.copy(alpha = 0.8f))
+                            modifier = Modifier.size(13.dp), tint = PatColors.ErrorRed)
                         Spacer(Modifier.width(4.dp))
                         Text(text = patient.allergies, fontSize = 12.sp,
-                            color = PatColors.ErrorRed.copy(alpha = 0.8f),
+                            color = PatColors.ErrorRed,
                             maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -415,21 +438,19 @@ private fun PatientCard(
                 )
             }
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy((-4).dp)
-            ) {
-                IconButton(onClick = onToggleFavorite, modifier = Modifier.size(36.dp)) {
+            // Botones de 48 dp: tamaño mínimo de objetivo táctil recomendado por Android
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                IconButton(onClick = onToggleFavorite, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector        = if (patient.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        contentDescription = "Favorito",
-                        modifier           = Modifier.size(18.dp),
-                        tint               = if (patient.isFavorite) PatColors.FavoriteGold else PatColors.DividerLight
+                        contentDescription = if (patient.isFavorite) "Quitar de favoritos" else "Marcar como favorito",
+                        modifier           = Modifier.size(20.dp),
+                        tint               = if (patient.isFavorite) PatColors.FavoriteGold else PatColors.TextSecondary
                     )
                 }
-                IconButton(onClick = { showDeleteConfirm = true }, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Outlined.Delete, "Eliminar",
-                        modifier = Modifier.size(18.dp), tint = PatColors.DividerLight)
+                IconButton(onClick = { showDeleteConfirm = true }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Outlined.PersonRemove, "Desvincular a ${patient.fullName}",
+                        modifier = Modifier.size(20.dp), tint = PatColors.TextSecondary)
                 }
             }
         }
@@ -440,7 +461,7 @@ private fun PatientCard(
             onDismissRequest = { showDeleteConfirm = false },
             icon = { Icon(Icons.Outlined.Warning, null, tint = PatColors.ErrorRed) },
             title = { Text("Desvincular paciente", fontWeight = FontWeight.Bold) },
-            text  = { Text("Se eliminara del directorio pero los historiales previos se conservan.",
+            text  = { Text("Dejarás de atender a este paciente: se borra de tu lista y su móvil dejará de aceptar tus registros en cuanto reciba el aviso. Los registros que ya están en su historial se conservan.",
                 fontSize = 14.sp, color = PatColors.TextSecondary) },
             confirmButton = {
                 Button(onClick = { onDelete(); showDeleteConfirm = false },
@@ -478,21 +499,21 @@ private fun LinkPatientDialog(
             textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Introduce los datos del paciente. El codigo de vinculacion se obtiene desde su dispositivo.",
+                Text("Introduce los datos del paciente. El código de vinculación aparece en su móvil al pulsar «Compartir mi código».",
                     fontSize = 13.sp, color = PatColors.TextSecondary,
                     textAlign = TextAlign.Center, lineHeight = 18.sp)
                 OutlinedTextField(value = name, onValueChange = { name = it },
-                    label = { Text("Nombre completo") }, placeholder = { Text("Ej: Juan Garcia Perez") },
+                    label = { Text("Nombre completo") }, placeholder = { Text("Ej: Juan García Pérez") },
                     leadingIcon = { Icon(Icons.Outlined.Person, null, tint = PatColors.PrimaryBlue, modifier = Modifier.size(20.dp)) },
                     singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(),
                     colors = dialogTextFieldColors())
                 OutlinedTextField(value = code, onValueChange = { code = it },
-                    label = { Text("Codigo de vinculacion") }, placeholder = { Text("Escanear o pegar codigo") },
+                    label = { Text("Código de vinculación") }, placeholder = { Text("Escanea o pega el código") },
                     leadingIcon = { Icon(Icons.Outlined.QrCodeScanner, null, tint = PatColors.PrimaryBlue, modifier = Modifier.size(20.dp)) },
                     singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(),
                     colors = dialogTextFieldColors())
                 OutlinedTextField(value = allergies, onValueChange = { allergies = it },
-                    label = { Text("Alergias conocidas (opcional)") }, placeholder = { Text("Ej: Penicilina, Ibuprofeno") },
+                    label = { Text("Alergias conocidas (opcional)") }, placeholder = { Text("Ej: penicilina, ibuprofeno") },
                     leadingIcon = { Icon(Icons.Outlined.Warning, null, tint = PatColors.ErrorRed.copy(alpha = 0.6f), modifier = Modifier.size(20.dp)) },
                     singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(),
                     colors = dialogTextFieldColors())
@@ -535,7 +556,7 @@ private fun EmptyPatientsState() {
             Text("Sin pacientes vinculados", fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold, color = PatColors.TextPrimary)
             Spacer(Modifier.height(8.dp))
-            Text("Pulsa el boton Vincular para anadir tu primer paciente al directorio",
+            Text("Pulsa el botón Vincular para añadir a tu primer paciente",
                 fontSize = 14.sp, color = PatColors.TextSecondary,
                 textAlign = TextAlign.Center, lineHeight = 20.sp)
         }

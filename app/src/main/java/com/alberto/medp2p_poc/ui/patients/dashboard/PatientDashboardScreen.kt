@@ -30,25 +30,30 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.alberto.medp2p_poc.ui.dashboard.ConnectionStatus
 import com.alberto.medp2p_poc.ui.dashboard.DashboardViewModel
 import com.alberto.medp2p_poc.ui.qr.generateQrBitmap
+import com.alberto.medp2p_poc.data.p2p.nfc.ServicioNfcVinculacion
+import com.alberto.medp2p_poc.ui.nfc.tieneNfc
+import androidx.compose.ui.platform.LocalContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import com.alberto.medp2p_poc.data.db.AppDatabaseHelper.MedicoVinculado
+import com.alberto.medp2p_poc.data.db.AppDatabaseHelper.CuidadorVinculado
+import com.alberto.medp2p_poc.data.model.DosisProgramada
+import com.alberto.medp2p_poc.data.model.Pauta
 
 
 private object PatDashColors {
     val PrimaryBlue     = Color(0xFF005FB8)
     val PrimaryBlueDark = Color(0xFF003D7A)
-    val AccentMint      = Color(0xFF00C9A7)
+    val AccentMint      = Color(0xFF00796B)
     val AccentMintBg    = Color(0xFFE6FAF5)
     val SurfaceWhite    = Color(0xFFF8FAFE)
     val CardWhite       = Color(0xFFFFFFFF)
     val TextPrimary     = Color(0xFF1A1C2B)
-    val TextSecondary   = Color(0xFF6B7280)
+    val TextSecondary   = Color(0xFF5F6673)
     val DividerLight    = Color(0xFFE8EDF2)
-    val ErrorRed        = Color(0xFFDC3545)
+    val ErrorRed        = Color(0xFFC62828)
     val WarningAmber    = Color(0xFFF59E0B)
-    val Purple          = Color(0xFF7C3AED)
+    val Purple          = Color(0xFF6D28D9)
     val PurpleBg        = Color(0xFFF3EEFE)
     val BlueBg          = Color(0xFFEBF3FE)
 }
@@ -61,8 +66,12 @@ fun PatientDashboardScreen(
 ) {
     val data by dashboardViewModel.dashboard.collectAsStateWithLifecycle()
     var showQrDialog by remember { mutableStateOf(false) }
-    val medicos by dashboardViewModel.medicosVinculados.collectAsStateWithLifecycle()
+    val cuidadores by dashboardViewModel.cuidadoresVinculados.collectAsStateWithLifecycle()
     val pautasPaciente by dashboardViewModel.pautasPacienteActivas.collectAsStateWithLifecycle()
+    val cambios by dashboardViewModel.cambios.collectAsStateWithLifecycle()
+    var aDesvincular by remember { mutableStateOf<CuidadorVinculado?>(null) }
+    var alergias by remember { mutableStateOf("") }
+    LaunchedEffect(cambios) { alergias = dashboardViewModel.getOwnAllergies() }
 
     Column(
         modifier = Modifier.fillMaxSize().background(PatDashColors.SurfaceWhite)
@@ -87,14 +96,14 @@ fun PatientDashboardScreen(
             ) {
                 Icon(Icons.Outlined.QrCode, null, Modifier.size(22.dp))
                 Spacer(Modifier.width(10.dp))
-                Text("Compartir mi ID con un Cuidador", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Compartir mi código con un cuidador", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
 
             // ══ SECCIÓN 1: MI PERFIL ══
-            SectionCard(Icons.Outlined.Person, "Mi Perfil", PatDashColors.BlueBg, PatDashColors.PrimaryBlue) {
+            SectionCard(Icons.Outlined.Person, "Mi perfil", PatDashColors.BlueBg, PatDashColors.PrimaryBlue) {
                 ProfileRow("Nombre", data.displayName.ifBlank { "Sin nombre" }, Icons.Outlined.Person)
                 Spacer(Modifier.height(12.dp))
-                ProfileRow("Alergias", "Sin alergias registradas", Icons.Outlined.Warning)
+                ProfileRow("Alergias", alergias.ifBlank { "Sin alergias registradas" }, Icons.Outlined.Warning)
                 Spacer(Modifier.height(16.dp))
                 OutlinedButton(
                     onClick  = onNavigateToProfile,
@@ -108,14 +117,14 @@ fun PatientDashboardScreen(
                 }
             }
 
-            // ══ SECCIÓN 2: MIS MÉDICOS — sin foto, igual que antes ══
-            SectionCard(Icons.Outlined.MedicalServices, "Mis Cuidadores", PatDashColors.AccentMintBg, PatDashColors.AccentMint) {
-                if (medicos.isEmpty()) {
-                    EmptyStateBox(Icons.Outlined.MedicalServices,
-                        "Aun no tienes medicos vinculados",
-                        "Tu medico te vinculara escaneando tu codigo QR")
+            // ══ SECCIÓN 2: MIS CUIDADORES (el paciente decide quién está autorizado) ══
+            SectionCard(Icons.Outlined.Groups, "Mis cuidadores", PatDashColors.AccentMintBg, PatDashColors.AccentMint) {
+                if (cuidadores.isEmpty()) {
+                    EmptyStateBox(Icons.Outlined.Groups,
+                        "Aún no tienes cuidadores vinculados",
+                        "Pulsa «Compartir mi código» y deja que tu cuidador escanee el QR")
                 } else {
-                    medicos.forEach { medico ->
+                    cuidadores.forEach { cuidador ->
                         Row(
                             modifier          = Modifier.fillMaxWidth().padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -125,38 +134,31 @@ fun PatientDashboardScreen(
                                     .background(PatDashColors.AccentMintBg),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Outlined.MedicalServices, null,
-                                    Modifier.size(20.dp), tint = PatDashColors.AccentMint)
+                                Icon(Icons.Outlined.Person, null, Modifier.size(20.dp), tint = PatDashColors.AccentMint)
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(
-                                    medico.doctorName,
-                                    fontSize   = 15.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color      = PatDashColors.TextPrimary
-                                )
-                                Text(
-                                    "Vinculado el ${SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date(medico.linkedAt))}",
-                                    fontSize = 12.sp,
-                                    color    = PatDashColors.TextSecondary
-                                )
+                                Text(cuidador.nombre, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                                    color = PatDashColors.TextPrimary)
+                                Text("Vinculado el ${formatoFecha(cuidador.vinculadoEn)}",
+                                    fontSize = 12.sp, color = PatDashColors.TextSecondary)
+                            }
+                            IconButton(onClick = { aDesvincular = cuidador }, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Outlined.PersonRemove, contentDescription = "Desvincular a ${cuidador.nombre}",
+                                    tint = PatDashColors.ErrorRed)
                             }
                         }
-                        HorizontalDivider(
-                            color    = PatDashColors.DividerLight,
-                            thickness = 0.5.dp,
-                            modifier = Modifier.padding(vertical = 2.dp)
-                        )
+                        HorizontalDivider(color = PatDashColors.DividerLight, thickness = 0.5.dp,
+                            modifier = Modifier.padding(vertical = 2.dp))
                     }
                 }
             }
 
             // ══ SECCIÓN 3: MI MEDICACIÓN ══
-            SectionCard(Icons.Outlined.Medication, "Mi Medicacion", PatDashColors.PurpleBg, PatDashColors.Purple) {
+            SectionCard(Icons.Outlined.Medication, "Mi medicación", PatDashColors.PurpleBg, PatDashColors.Purple) {
                 if (pautasPaciente.isEmpty()) {
-                    EmptyStateBox(Icons.Outlined.Medication, "Sin medicacion asignada",
-                        "Cuando tu medico te asigne una pauta, aparecera aqui")
+                    EmptyStateBox(Icons.Outlined.Medication, "Sin medicación asignada",
+                        "Cuando un cuidador te asigne una pauta, aparecerá aquí")
                 } else {
                     pautasPaciente.forEach { pauta ->
                         PautaPacienteCard(pauta = pauta)
@@ -169,10 +171,33 @@ fun PatientDashboardScreen(
         }
     }
 
+    aDesvincular?.let { c ->
+        AlertDialog(
+            onDismissRequest = { aDesvincular = null },
+            title = { Text("Desvincular a ${c.nombre}", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("Desde ahora tu móvil no aceptará sus registros ni le enviará tus datos nuevos, y se le " +
+                    "avisará en cuanto se conecte. Lo que ya tenga en su móvil no se puede borrar a distancia. " +
+                    "Para volver a vincularlo tendrá que escanear de nuevo tu código.",
+                    fontSize = 14.sp, color = PatDashColors.TextPrimary)
+            },
+            confirmButton = {
+                Button(onClick = { dashboardViewModel.desvincularCuidador(c.peerId); aDesvincular = null },
+                    colors = ButtonDefaults.buttonColors(containerColor = PatDashColors.ErrorRed)) { Text("Desvincular") }
+            },
+            dismissButton = { TextButton(onClick = { aDesvincular = null }) { Text("Cancelar") } }
+        )
+    }
+
     if (showQrDialog) {
         // Cada apertura genera un código nuevo de un solo uso (válido 15 min)
         val pairingCode by produceState<String?>(initialValue = null) {
             value = dashboardViewModel.generarCodigoVinculacion()
+        }
+        // El mismo código se ofrece por NFC solo mientras el diálogo está abierto
+        DisposableEffect(pairingCode) {
+            ServicioNfcVinculacion.codigoActual = pairingCode
+            onDispose { ServicioNfcVinculacion.codigoActual = null }
         }
         SharePatientQrDialog(
             pairingCode = pairingCode,
@@ -184,22 +209,23 @@ fun PatientDashboardScreen(
 @Composable
 private fun SharePatientQrDialog(pairingCode: String?, onDismiss: () -> Unit) {
     val clipboardManager = LocalClipboardManager.current
-    val peerId = pairingCode ?: "Generando código..."
+    val peerId = pairingCode ?: "Generando código…"
     val qrBitmap = remember(pairingCode) { pairingCode?.let { generateQrBitmap(it, 512) } }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Tu codigo para el cuidador", fontWeight = FontWeight.Bold,
+        title = { Text("Tu código para el cuidador", fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()) },
         text = {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Muestra este QR a tu cuidador para que te vincule. Sirve una sola vez y caduca en 15 minutos.",
+                Text(if (tieneNfc(LocalContext.current)) "Muestra este QR a tu cuidador o deja que acerque su móvil al tuyo (NFC). " +
+                    "Sirve una sola vez y caduca en 15 minutos." else "Muestra este QR a tu cuidador para que te vincule. Sirve una sola vez y caduca en 15 minutos.",
                     fontSize = 13.sp, color = PatDashColors.TextSecondary, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(16.dp))
                 if (qrBitmap != null) {
                     Card(shape = RoundedCornerShape(16.dp), elevation = CardDefaults.cardElevation(4.dp),
                         colors = CardDefaults.cardColors(containerColor = Color.White)) {
-                        Image(qrBitmap.asImageBitmap(), "QR", Modifier.size(240.dp).padding(16.dp))
+                        Image(qrBitmap.asImageBitmap(), "Código QR de vinculación", Modifier.size(240.dp).padding(16.dp))
                     }
                 }
                 Spacer(Modifier.height(16.dp))
@@ -233,10 +259,10 @@ private fun PatientHeader(displayName: String, connectionStatus: ConnectionStatu
                 color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(12.dp))
             val (statusText, statusColor) = when (connectionStatus) {
-                is ConnectionStatus.Connected    -> "Conectado con tu equipo de cuidadores" to PatDashColors.AccentMint
-                is ConnectionStatus.Connecting   -> "Conectando..." to PatDashColors.WarningAmber
-                is ConnectionStatus.Error        -> "Sin conexion. Tus datos estan seguros." to PatDashColors.ErrorRed
-                is ConnectionStatus.Disconnected -> "Sin conexion" to PatDashColors.WarningAmber
+                is ConnectionStatus.Connected    -> "Conectado con tus cuidadores" to Color(0xFF6EE7B7)
+                is ConnectionStatus.Connecting   -> "Conectando…" to Color(0xFFFCD34D)
+                is ConnectionStatus.Error        -> "Sin conexión. Tus datos están guardados en el móvil." to Color(0xFFFCA5A5)
+                is ConnectionStatus.Disconnected -> "Sin conexión" to Color(0xFFFCD34D)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(10.dp).clip(CircleShape).background(statusColor))
@@ -292,10 +318,10 @@ private fun ProfileRow(label: String, value: String, icon: ImageVector) {
 @Composable
 private fun EmptyStateBox(icon: ImageVector, message: String, hint: String) {
     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(icon, null, Modifier.size(36.dp), tint = PatDashColors.DividerLight)
+        Icon(icon, null, Modifier.size(36.dp), tint = PatDashColors.TextSecondary.copy(alpha = 0.5f))
         Spacer(Modifier.height(10.dp))
         Text(message, fontSize = 16.sp, fontWeight = FontWeight.Medium, color = PatDashColors.TextSecondary)
-        Text(hint, fontSize = 13.sp, color = PatDashColors.TextSecondary.copy(alpha = 0.7f),
+        Text(hint, fontSize = 13.sp, color = PatDashColors.TextSecondary,
             textAlign = TextAlign.Center, lineHeight = 18.sp,
             modifier = Modifier.padding(top = 4.dp, start = 16.dp, end = 16.dp))
     }
@@ -303,17 +329,22 @@ private fun EmptyStateBox(icon: ImageVector, message: String, hint: String) {
 
 private fun saludoSegunHora(): String {
     val hora = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-    return when { hora < 7 -> "Buenas noches,"; hora < 13 -> "Buenos dias,"; hora < 20 -> "Buenas tardes,"; else -> "Buenas noches," }
+    return when { hora < 7 -> "Buenas noches,"; hora < 13 -> "Buenos días,"; hora < 20 -> "Buenas tardes,"; else -> "Buenas noches," }
 }
-@Composable
-private fun PautaPacienteCard(pauta: com.alberto.medp2p_poc.data.model.PautaMedicaV2) {
-    val diasRestantes = ((pauta.fechaFin - System.currentTimeMillis()) / 86_400_000L).coerceAtLeast(0)
-    val urgencyColor = if (diasRestantes <= 2) PatDashColors.ErrorRed else PatDashColors.AccentMint
+private fun formatoFecha(t: Long) = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date(t))
+private fun formatoHora(t: Long) = SimpleDateFormat("HH:mm, dd/MM", Locale.getDefault()).format(Date(t))
 
-    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+@Composable
+private fun PautaPacienteCard(pauta: Pauta) {
+    val ahora = System.currentTimeMillis()
+    val proxima = DosisProgramada.entre(pauta, ahora, pauta.fechaFin).firstOrNull()
+    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = PatDashColors.SurfaceWhite)) {
         Column(Modifier.padding(14.dp)) {
-            Text(pauta.medicacion, fontWeight = FontWeight.Bold)
-            Text("${pauta.dosis} · Cada ${pauta.intervaloHoras} horas", fontSize = 12.sp) // <-- AQUI EL CAMBIO
+            Text(pauta.medicacion, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = PatDashColors.TextPrimary)
+            Text("${pauta.dosis} · Cada ${pauta.intervaloHoras} horas", fontSize = 14.sp, color = PatDashColors.TextSecondary)
+            Text(proxima?.let { "Próxima dosis: ${formatoHora(it)}" } ?: "Hasta el ${formatoFecha(pauta.fechaFin)}",
+                fontSize = 14.sp, color = PatDashColors.Purple, fontWeight = FontWeight.Medium)
         }
     }
 }

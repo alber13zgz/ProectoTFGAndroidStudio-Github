@@ -47,6 +47,27 @@ async function cargarIdentidad () {
   return peerId
 }
 
+const TIMEOUT_DESTINO_MS = 10000
+
+/** Envía la línea al destino y espera su respuesta (el acuse firmado). */
+async function reenviar (destConn, mensaje) {
+  const outStream = await destConn.newStream([PROTOCOL_ID])
+  await outStream.sink([uint8ArrayFromString(mensaje + '\n')])
+  let ack = ''
+  for await (const chunk of outStream.source) {
+    ack += uint8ArrayToString(chunk.subarray())
+    if (ack.length > MAX_MESSAGE_BYTES) break
+    if (ack.includes('\n')) break
+  }
+  return ack
+}
+
+function conTimeout (promesa, ms) {
+  let t
+  return Promise.race([promesa, new Promise((_, rej) => { t = setTimeout(() => rej(new Error('timeout')), ms) })])
+    .finally(() => clearTimeout(t))
+}
+
 async function responder (stream, texto) {
   try { await stream.sink([uint8ArrayFromString(texto + '\n')]) } catch (_) {}
 }
@@ -66,6 +87,9 @@ const node = await createLibp2p({
 node.handle(PROTOCOL_ID, async ({ stream, connection }) => {
   // PeerId del emisor AUTENTICADO por Noise en esta conexión
   const remitenteConexion = connection.remotePeer.toString()
+  // La conexión por la que acaba de llegar un mensaje está viva: es la que se usa
+  // para enviarle a este móvil (si se reconectó, la antigua puede estar muerta)
+  peersConectados.set(remitenteConexion, connection)
   console.log(`[RELAY-MSG] Stream de ${remitenteConexion.substring(0, 20)}...`)
 
   try {
@@ -117,16 +141,18 @@ node.handle(PROTOCOL_ID, async ({ stream, connection }) => {
     }
 
     console.log(`[RELAY-MSG] ${envelope.type ?? '?'} → ${destPeerId.substring(0, 20)}... (${cleanMessage.length} bytes)`)
-    const outStream = await destConn.newStream([PROTOCOL_ID])
-    await outStream.sink([uint8ArrayFromString(cleanMessage + '\n')])
-
-    // La respuesta del destino (acuse firmado) se devuelve sin tocarla
     let ack = ''
-    for await (const chunk of outStream.source) {
-      ack += uint8ArrayToString(chunk.subarray())
-      if (ack.length > MAX_MESSAGE_BYTES) break
-      if (ack.includes('\n')) break
+    try {
+      // Si la conexión del destino está muerta (p. ej. salió del modo avión y se
+      // reconectó), no se espera indefinidamente: PEER_OFFLINE y el emisor reintenta
+      ack = await conTimeout(reenviar(destConn, cleanMessage), TIMEOUT_DESTINO_MS)
+    } catch (e) {
+      console.warn(`[RELAY-MSG] Destino sin respuesta (${e.message}): ${destPeerId.substring(0, 20)}...`)
+      if (peersConectados.get(destPeerId) === destConn) peersConectados.delete(destPeerId)
+      try { await destConn.close() } catch (_) {}
+      return responder(stream, 'PEER_OFFLINE')
     }
+    // La respuesta del destino (acuse firmado) se devuelve sin tocarla
     await responder(stream, ack.trim())
   } catch (e) {
     console.error('[RELAY-MSG] Error:', e.message)
@@ -134,19 +160,24 @@ node.handle(PROTOCOL_ID, async ({ stream, connection }) => {
   }
 })
 
-node.addEventListener('peer:connect', e => {
-  const peerId = e.detail.toString()
-  const conns = node.getConnections(e.detail)
-  if (conns.length > 0) {
-    peersConectados.set(peerId, conns[0])
-    console.log(`✓ Peer conectado: ${peerId.substring(0, 20)}... (total: ${peersConectados.size})`)
-  }
+// Cada conexión nueva sustituye a la anterior del mismo móvil (al reconectarse
+// tras perder la red, la antigua puede seguir "abierta" pero estar muerta)
+node.addEventListener('connection:open', e => {
+  const conn = e.detail
+  const peerId = conn.remotePeer.toString()
+  peersConectados.set(peerId, conn)
+  console.log(`✓ Conexión de ${peerId.substring(0, 20)}... (total: ${peersConectados.size})`)
 })
 
-node.addEventListener('peer:disconnect', e => {
-  const peerId = e.detail.toString()
-  peersConectados.delete(peerId)
-  console.log(`✗ Peer desconectado: ${peerId.substring(0, 20)}... (total: ${peersConectados.size})`)
+node.addEventListener('connection:close', e => {
+  const conn = e.detail
+  const peerId = conn.remotePeer.toString()
+  if (peersConectados.get(peerId) === conn) {
+    const otras = node.getConnections(conn.remotePeer).filter(c => c !== conn && c.status === 'open')
+    if (otras.length > 0) peersConectados.set(peerId, otras[otras.length - 1])
+    else peersConectados.delete(peerId)
+  }
+  console.log(`✗ Conexión cerrada de ${peerId.substring(0, 20)}... (total: ${peersConectados.size})`)
 })
 
 await node.start()

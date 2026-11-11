@@ -29,12 +29,12 @@ fun PantallaAlertasPendientes(
     val alertas by viewModel.alertasPendientes.collectAsStateWithLifecycle()
     val data by viewModel.dashboard.collectAsStateWithLifecycle()
     // 1. Recogemos la lista de pacientes para poder buscar sus nombres
-    val pacientes by viewModel.pacientesDoctor.collectAsStateWithLifecycle()
+    val pacientes by viewModel.pacientes.collectAsStateWithLifecycle()
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Alertas de hoy", fontWeight = FontWeight.Bold) },
+                title = { Text("Dosis pendientes", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Outlined.ArrowBack, contentDescription = "Volver")
@@ -52,12 +52,12 @@ fun PantallaAlertasPendientes(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Outlined.CheckCircle, null,
-                        Modifier.size(56.dp), tint = Color(0xFF00C9A7))
+                        Modifier.size(56.dp), tint = Color(0xFF00796B))
                     Spacer(Modifier.height(16.dp))
-                    Text("Todo al dia", fontSize = 20.sp,
+                    Text("Todo al día", fontSize = 20.sp,
                         fontWeight = FontWeight.Bold, color = Color(0xFF1A1C2B))
-                    Text("No hay medicacion pendiente para hoy",
-                        fontSize = 14.sp, color = Color(0xFF6B7280),
+                    Text("No hay ninguna dosis pendiente ahora mismo",
+                        fontSize = 14.sp, color = Color(0xFF5F6673),
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .padding(horizontal = 32.dp)
@@ -72,15 +72,15 @@ fun PantallaAlertasPendientes(
             ) {
                 item {
                     Text(
-                        "${alertas.size} medicacion${if (alertas.size != 1) "es" else ""} pendiente${if (alertas.size != 1) "s" else ""}",
+                        if (alertas.size == 1) "1 dosis pendiente" else "${alertas.size} dosis pendientes",
                         fontSize = 13.sp,
-                        color = Color(0xFF6B7280),
+                        color = Color(0xFF5F6673),
                         modifier = Modifier.padding(bottom = 4.dp)
                     )
                 }
                 items(alertas, key = { it.pauta.id + it.dosisProgramada }) { alerta ->
                     // 2. Buscamos el nombre del paciente asociado al peerId de la pauta
-                    val pacienteAsociado = pacientes.find { it.peerId == alerta.pauta.patientPeerId }
+                    val pacienteAsociado = pacientes.find { it.peerId == alerta.pauta.pacientePeerId }
                     val nombrePaciente = pacienteAsociado?.fullName ?: "Paciente desconocido"
 
                     AlertaMedicacionCard(
@@ -88,7 +88,7 @@ fun PantallaAlertasPendientes(
                         patientName          = nombrePaciente,
                         ultimaSincronizacion = pacienteAsociado?.lastSyncAt,
                         conectado            = data.connectionStatus is ConnectionStatus.Connected,
-                        onAbrir              = { viewModel.comprobarSincronizacion(alerta.pauta.patientPeerId) },
+                        onAbrir              = { viewModel.comprobarSincronizacion(alerta.pauta.pacientePeerId) },
                         onSuministrada       = { temp, sintomas, notas ->
                             viewModel.registrarSuministro(alerta, temp, sintomas, notas)
                         }

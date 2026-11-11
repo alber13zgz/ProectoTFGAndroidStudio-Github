@@ -1,3 +1,4 @@
 <resources>
-    <string name="app_name">ClinikCareñ</string>
+    <string name="app_name">DosisControl</string>
+    <string name="nfc_descripcion">Vinculación de cuidadores de DosisControl</string>
 </resources>

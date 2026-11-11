@@ -1,6 +1,5 @@
 package com.alberto.medp2p_poc.data.p2p
 
-import android.util.Base64
 import io.libp2p.core.PeerId
 import io.libp2p.core.crypto.PrivKey
 import io.libp2p.core.crypto.unmarshalPublicKey
@@ -10,26 +9,28 @@ import org.bouncycastle.crypto.generators.HKDFBytesGenerator
 import org.bouncycastle.crypto.params.HKDFParameters
 import org.bouncycastle.math.ec.rfc7748.X25519
 import java.nio.ByteBuffer
+import java.util.Base64
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 // ══════════════════════════════════════════════════════════════════════
-// CryptoUtils v3 — E2EE con claves de cifrado rotables (esquema tipo HPKE Base)
+// CryptoUtils v4 — E2EE con claves de cifrado rotables (esquema tipo HPKE Base)
 //
 // SEPARACIÓN DE CLAVES:
 //   - Identidad (Ed25519, = PeerId): solo FIRMA. Nunca cambia.
 //   - Cifrado (X25519, una por dispositivo y "época"): se publica firmada
 //     por la identidad (EncryptionKeyBundle), se intercambia al vincular y
-//     se renueva manualmente con KEY_UPDATE.
+//     se renueva manualmente con ACTUALIZAR_CLAVE.
 //
 // CIFRADO DE CADA MENSAJE:
 //   1. El emisor genera un par X25519 EFÍMERO y hace ECDH con la clave de
 //      cifrado vigente del destinatario.
 //   2. HKDF-SHA256 deriva la clave AES-256 (salt = ephPub || recipientPub).
 //   3. AES-256-GCM cifra el payload; cabecera (versión, época, ephPub) y
-//      AAD (tipo, emisor, destino) quedan autenticados.
+//      AAD (emisor, destino) quedan autenticados. El tipo de mensaje va
+//      dentro del contenido cifrado, junto con un relleno que oculta el tamaño.
 //
 // Formato en el cable (Base64): [versión 1B][época 4B][ephPub 32B][IV 12B][cifrado+tag]
 //
@@ -50,9 +51,9 @@ object CryptoUtils {
     private const val IV_LENGTH_BYTE = 12
     private const val KEY_LEN        = 32
     private const val EPOCH_LEN      = 4
-    const val VERSION: Byte          = 3
+    const val VERSION: Byte          = 4
 
-    private val HKDF_INFO = "medp2p/e2ee/v3/aes-256-gcm".toByteArray(Charsets.UTF_8)
+    private val HKDF_INFO = "medp2p/e2ee/v4/aes-256-gcm".toByteArray(Charsets.UTF_8)
     private val random    = SecureRandom()
 
     // ── Utilidades de codificación ───────────────────────────────────
@@ -61,11 +62,13 @@ object CryptoUtils {
     fun lengthPrefixed(vararg fields: String): ByteArray =
         fields.joinToString("") { "${it.length}:$it" }.toByteArray(Charsets.UTF_8)
 
-    fun toB64Url(bytes: ByteArray): String =
-        Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+    fun toB64Url(bytes: ByteArray): String = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
 
-    fun fromB64Url(text: String): ByteArray =
-        Base64.decode(text, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+    fun fromB64Url(text: String): ByteArray = Base64.getUrlDecoder().decode(text)
+
+    fun toB64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
+
+    fun fromB64(text: String): ByteArray = Base64.getDecoder().decode(text)
 
     // ── Claves de cifrado X25519 ─────────────────────────────────────
 
@@ -78,19 +81,19 @@ object CryptoUtils {
 
     // ── Cifrado de extremo a extremo ─────────────────────────────────
 
-    /** Datos autenticados: vinculan el cifrado a versión, tipo, emisor y destino. */
-    fun buildAad(type: String, senderPeerId: String, destPeerId: String): ByteArray =
-        "medp2p|v$VERSION|$type|$senderPeerId|$destPeerId".toByteArray(Charsets.UTF_8)
+    /**
+     * Datos autenticados: vinculan el cifrado a la versión, al emisor y al
+     * destino. El tipo de mensaje ya no viaja en claro: va dentro del cifrado.
+     */
+    fun buildAad(senderPeerId: String, destPeerId: String): ByteArray =
+        "medp2p|v$VERSION|$senderPeerId|$destPeerId".toByteArray(Charsets.UTF_8)
 
     fun encrypt(plainText: String, recipientPub: ByteArray, recipientEpoch: Int, aad: ByteArray): String =
-        Base64.encodeToString(
-            seal(plainText.toByteArray(Charsets.UTF_8), recipientPub, recipientEpoch, aad),
-            Base64.NO_WRAP
-        )
+        toB64(seal(plainText.toByteArray(Charsets.UTF_8), recipientPub, recipientEpoch, aad))
 
     /** [privKeyForEpoch] devuelve la clave privada X25519 propia de esa época, o null si ya no existe. */
     fun decrypt(cipherTextBase64: String, privKeyForEpoch: (Int) -> ByteArray?, aad: ByteArray): String =
-        String(open(Base64.decode(cipherTextBase64, Base64.NO_WRAP), privKeyForEpoch, aad), Charsets.UTF_8)
+        String(open(fromB64(cipherTextBase64), privKeyForEpoch, aad), Charsets.UTF_8)
 
     internal fun seal(plain: ByteArray, recipientPub: ByteArray, recipientEpoch: Int, aad: ByteArray): ByteArray {
         require(recipientPub.size == X25519.POINT_SIZE) { "Clave de cifrado del destinatario inválida" }
@@ -143,7 +146,7 @@ object CryptoUtils {
     // ── Firma Ed25519 (autenticación del emisor) ─────────────────────
 
     fun sign(privKey: PrivKey, data: ByteArray): String =
-        Base64.encodeToString(privKey.sign(data), Base64.NO_WRAP)
+        toB64(privKey.sign(data))
 
     /**
      * Verifica la firma con la clave pública EMBEBIDA en [senderPeerId] y comprueba
@@ -153,7 +156,7 @@ object CryptoUtils {
     fun verifySignature(senderPeerId: String, data: ByteArray, signatureB64: String): Boolean = try {
         val pub = ed25519PubKeyFromPeerId(senderPeerId)
         PeerId.fromPubKey(pub).toBase58() == senderPeerId &&
-            pub.verify(data, Base64.decode(signatureB64, Base64.NO_WRAP))
+            pub.verify(data, fromB64(signatureB64))
     } catch (e: Exception) {
         false
     }

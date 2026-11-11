@@ -12,7 +12,7 @@ import org.junit.Test
 
 class CryptoUtilsTest {
 
-    private val aad = "medp2p|v3|SEND_PAUTA|emisor|destino".toByteArray()
+    private val aad = "medp2p|v4|emisor|destino".toByteArray()
     private val mensaje = "pauta: ibuprofeno 400 mg".toByteArray()
 
     // El destinatario descifra con la clave privada de la época indicada en la cabecera
@@ -24,7 +24,7 @@ class CryptoUtilsTest {
         assertArrayEquals(mensaje, abierto)
     }
 
-    // Cambiar el emisor/destino/tipo (AAD) o un byte del cifrado invalida el tag GCM
+    // Cambiar el emisor o el destino (AAD) o un byte del cifrado invalida el tag GCM
     @Test
     fun manipulacion_seDetecta() {
         val (priv, pub) = CryptoUtils.generarParX25519()
@@ -32,7 +32,7 @@ class CryptoUtilsTest {
         val resolver = { _: Int -> priv.copyOf() }
 
         assertThrows(Exception::class.java) {
-            CryptoUtils.open(sobre, resolver, "medp2p|v3|SEND_PAUTA|OTRO|destino".toByteArray())
+            CryptoUtils.open(sobre, resolver, "medp2p|v4|OTRO|destino".toByteArray())
         }
         val alterado = sobre.copyOf().also { it[it.size - 1] = (it[it.size - 1].toInt() xor 1).toByte() }
         assertThrows(Exception::class.java) { CryptoUtils.open(alterado, resolver, aad) }

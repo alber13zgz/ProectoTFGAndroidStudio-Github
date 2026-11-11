@@ -1,6 +1,5 @@
 package com.alberto.medp2p_poc.data.p2p
 
-import android.util.Base64
 import io.libp2p.core.PeerId
 import java.security.SecureRandom
 
@@ -32,7 +31,7 @@ object PairingCode {
 
     fun generarToken(): String {
         val bytes = ByteArray(TOKEN_BYTES).also { random.nextBytes(it) }
-        return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+        return CryptoUtils.toB64Url(bytes)
     }
 
     fun codificar(peerId: String, token: String, keyEpoch: Int, keyPub: String): String =

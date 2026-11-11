@@ -6,20 +6,24 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.alberto.medp2p_poc.data.db.AppDatabaseHelper
-import com.alberto.medp2p_poc.data.model.MedicalRecord
+import com.alberto.medp2p_poc.data.db.AppDatabaseHelper.CuidadorVinculado
+import com.alberto.medp2p_poc.data.medidas.RegistroMedidas
+import com.alberto.medp2p_poc.data.model.AlertaDosis
+import com.alberto.medp2p_poc.data.model.ConflictoDosis
+import com.alberto.medp2p_poc.data.model.EventoClinico
 import com.alberto.medp2p_poc.data.model.Patient
+import com.alberto.medp2p_poc.data.model.Pauta
+import com.alberto.medp2p_poc.data.model.RegistroToma
+import com.alberto.medp2p_poc.data.model.TipoEvento
 import com.alberto.medp2p_poc.data.model.UserRole
 import com.alberto.medp2p_poc.data.model.UserSession
 import com.alberto.medp2p_poc.data.p2p.P2PMessagingService
 import com.alberto.medp2p_poc.data.p2p.PairingCode
-import com.alberto.medp2p_poc.data.p2p.SuministroPayload
-import com.alberto.medp2p_poc.data.model.AlertaDosis
-import com.alberto.medp2p_poc.data.model.ConflictoDosis
-import kotlinx.serialization.json.Json
+import com.alberto.medp2p_poc.data.p2p.protocolo.TomaPayload
+import com.alberto.medp2p_poc.data.security.KeyVaultManager
+import com.alberto.medp2p_poc.notificaciones.Recordatorios
 import io.libp2p.core.Host
-import io.libp2p.core.crypto.KeyType
 import io.libp2p.core.crypto.PrivKey
-import io.libp2p.core.crypto.generateKeyPair
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,9 +32,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import java.io.File
-import com.alberto.medp2p_poc.data.db.AppDatabaseHelper.MedicoVinculado
-
 
 sealed class ConnectionStatus {
     object Disconnected : ConnectionStatus()
@@ -39,7 +42,7 @@ sealed class ConnectionStatus {
     data class Error(val hint: String) : ConnectionStatus()
 }
 
-/** Resultado de un intento de vinculación, para mostrarlo en la UI. */
+/** Resultado de una acción para mostrarlo en la interfaz (vinculación, avisos…). */
 data class LinkResult(val ok: Boolean, val message: String)
 
 /** Intento de registrar una dosis que ya consta como administrada (se pide confirmación). */
@@ -60,89 +63,70 @@ data class DashboardData(
     val lastLoginAt: Long? = null,
     val displayName: String = "",
     val photoUri: String = "",
-    val role: UserRole = UserRole.PROFESSIONAL,
+    val role: UserRole = UserRole.CUIDADOR,
     val ownerPeerId: String = ""
 )
 
 class DashboardViewModel(application: Application) : AndroidViewModel(application) {
 
+    companion object {
+        private const val TAG = "P2P_NETWORK"
+        private const val VENTANA_CONFLICTOS_MS = 48L * 3_600_000
+        private const val VENTANA_RECORDATORIOS_MS = 48L * 3_600_000
+    }
+
     private val _dashboard = MutableStateFlow(DashboardData())
     val dashboard: StateFlow<DashboardData> = _dashboard.asStateFlow()
 
-    // ── FIX UI REACTIVA: StateFlow para mantener la lista de médicos en vivo ──
-    private val _medicosVinculados = MutableStateFlow<List<MedicoVinculado>>(emptyList())
-    val medicosVinculados: StateFlow<List<MedicoVinculado>> = _medicosVinculados.asStateFlow()
+    /** PACIENTE: sus cuidadores vinculados. */
+    private val _cuidadores = MutableStateFlow<List<CuidadorVinculado>>(emptyList())
+    val cuidadoresVinculados: StateFlow<List<CuidadorVinculado>> = _cuidadores.asStateFlow()
 
-    // ── StateFlow de Alertas Pendientes (PAUTAS MÉDICAS) ──
+    /** CUIDADOR: dosis previstas que tocan ahora y aún no se han registrado. */
     private val _alertasPendientes = MutableStateFlow<List<AlertaDosis>>(emptyList())
     val alertasPendientes: StateFlow<List<AlertaDosis>> = _alertasPendientes.asStateFlow()
 
-    // Dosis previstas registradas dos veces en las últimas 48 h (posible sobredosificación)
+    /** Dosis previstas registradas dos veces en las últimas 48 h (posible sobredosificación). */
     private val _conflictosDosis = MutableStateFlow<List<ConflictoDosis>>(emptyList())
     val conflictosDosis: StateFlow<List<ConflictoDosis>> = _conflictosDosis.asStateFlow()
 
-    // Al registrar una toma de una dosis que ya consta como dada: la UI pide confirmación
+    /** Al registrar una toma de una dosis que ya consta como dada: la interfaz pide confirmación. */
     private val _dosisYaRegistrada = MutableSharedFlow<DosisYaRegistrada>(extraBufferCapacity = 2)
     val dosisYaRegistrada: SharedFlow<DosisYaRegistrada> = _dosisYaRegistrada
 
-    private val _pautasPacienteActivas = MutableStateFlow<List<com.alberto.medp2p_poc.data.model.PautaMedicaV2>>(emptyList())
-    val pautasPacienteActivas: StateFlow<List<com.alberto.medp2p_poc.data.model.PautaMedicaV2>> = _pautasPacienteActivas.asStateFlow()
+    /** PACIENTE: sus pautas vigentes. */
+    private val _pautasPropias = MutableStateFlow<List<Pauta>>(emptyList())
+    val pautasPacienteActivas: StateFlow<List<Pauta>> = _pautasPropias.asStateFlow()
 
-    // ── AÑADIDO (PASO 3): StateFlow de la lista de Pacientes del Doctor (para el Dropdown) ──
-    private val _pacientesDoctor = MutableStateFlow<List<com.alberto.medp2p_poc.data.model.Patient>>(emptyList())
-    val pacientesDoctor: StateFlow<List<com.alberto.medp2p_poc.data.model.Patient>> = _pacientesDoctor.asStateFlow()
+    /** CUIDADOR: sus pacientes (para el formulario de pautas y el panel). */
+    private val _pacientes = MutableStateFlow<List<Patient>>(emptyList())
+    val pacientes: StateFlow<List<Patient>> = _pacientes.asStateFlow()
 
-    private fun loadAlertasPendientes() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val owner = _dashboard.value.ownerPeerId
-                val ahora = System.currentTimeMillis()
-                _alertasPendientes.value = dbHelper.obtenerAlertasPendientes(owner, ahora)
-                _conflictosDosis.value = dbHelper.obtenerConflictosDosis(owner, ahora - 48L * 3_600_000)
-            } catch (e: Exception) {
-                Log.e(TAG, "Error cargando alertas: ${e.message}")
-            }
-        }
-    }
+    /** Resultados y avisos para mostrar en cualquier pantalla. */
+    private val _linkEvents = MutableSharedFlow<LinkResult>(extraBufferCapacity = 8)
+    val linkEvents: SharedFlow<LinkResult> = _linkEvents
 
-    private fun loadPacientesDoctor() {
-        viewModelScope.launch(Dispatchers.IO) {
-            _pacientesDoctor.value = dbHelper.obtenerPacientesClinico(_dashboard.value.ownerPeerId)
-        }
-    }
+    /** Cambia cada vez que llegan o se envían datos: las pantallas abiertas recargan. */
+    private val _cambios = MutableStateFlow(0L)
+    val cambios: StateFlow<Long> = _cambios.asStateFlow()
 
     var activeHost: Host? = null
         private set
 
     private var storedPrivateKey: PrivKey? = null
-    private val dbHelper = AppDatabaseHelper(application)
+    private val dbHelper get() = AppDatabaseHelper.get(getApplication())
     private lateinit var messagingService: P2PMessagingService
-
-    val incomingMessages: SharedFlow<MedicalRecord>?
-        get() = if (::messagingService.isInitialized) messagingService.incomingMessages else null
+    private val json = Json { ignoreUnknownKeys = true }
 
     val currentOwnerPeerId: String get() = _dashboard.value.ownerPeerId
+    private val esCuidador: Boolean get() = _dashboard.value.role == UserRole.CUIDADOR
 
-    private val _linkEvents = MutableSharedFlow<LinkResult>(extraBufferCapacity = 4)
-    val linkEvents: SharedFlow<LinkResult> = _linkEvents
+    // ══════════════════════════════════════════════════════════════
+    // Arranque
+    // ══════════════════════════════════════════════════════════════
 
-    companion object {
-        private const val TAG = "P2P_NETWORK"
-        private const val RELAY_BASE =
-            "/ip4/13.48.59.216/tcp/4001/p2p/12D3KooWGYM8gTNoodKe3YqBAoxanGLJS44YsA118iD2juHtuXhV"
-    }
-    private fun loadPautasPacienteActivas() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val owner = _dashboard.value.ownerPeerId
-                _pautasPacienteActivas.value = dbHelper.obtenerPautasActivasPorPaciente(owner, owner)
-            } catch (e: Exception) {
-                Log.e(TAG, "Error cargando pautas del paciente: ${e.message}")
-            }
-        }
-    }
-    fun initialize(session: UserSession, privateKey: PrivKey? = null) {
-        storedPrivateKey = privateKey
+    fun initialize(session: UserSession) {
+        storedPrivateKey = KeyVaultManager(getApplication()).retrievePrivateKey()
         _dashboard.value = _dashboard.value.copy(
             displayName = session.displayName,
             role        = session.role,
@@ -155,18 +139,13 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             messagingService.syncEvents.collect { timestamp ->
                 _dashboard.value = _dashboard.value.copy(lastSyncTimestamp = timestamp)
-                Log.d(TAG, "[SYNC] Última sincronización actualizada: $timestamp")
-
-                // Recargamos los datos al haber actividad P2P
-                loadMedicosVinculados()
-                loadAlertasPendientes()
-                loadPautasPacienteActivas()
-                loadPacientesDoctor()
+                recargar()
             }
         }
-
+        viewModelScope.launch {
+            messagingService.avisos.collect { _linkEvents.emit(LinkResult(true, it)) }
+        }
         // Reconexión automática: el servicio reintenta el relay en segundo plano
-        // (p. ej. al quitar el modo avión) y aquí se refleja en la interfaz
         viewModelScope.launch {
             messagingService.relayConectado.collect { conectado ->
                 val actual = _dashboard.value.connectionStatus
@@ -181,106 +160,151 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
-        loadDashboardCounters()
-        loadMedicosVinculados()
-        loadAlertasPendientes()
-        loadPacientesDoctor() // Carga inicial para el formulario
-        startP2PNode(privateKey)
+        recargar()
+        startP2PNode()
     }
 
-    private fun loadMedicosVinculados() {
+    /** Recarga todo lo que muestran los paneles y reprograma los recordatorios. */
+    private fun recargar() {
         viewModelScope.launch(Dispatchers.IO) {
-            _medicosVinculados.value = dbHelper.obtenerMedicosVinculados(_dashboard.value.ownerPeerId)
+            try {
+                val owner = currentOwnerPeerId
+                val ahora = System.currentTimeMillis()
+                if (esCuidador) {
+                    val pacientes = dbHelper.obtenerPacientes(owner)
+                    _pacientes.value = pacientes
+                    _dashboard.value = _dashboard.value.copy(patientCount = pacientes.size)
+                    _alertasPendientes.value = dbHelper.obtenerAlertasPendientes(owner, ahora)
+                    _conflictosDosis.value = dbHelper.obtenerConflictosDosis(owner, ahora - VENTANA_CONFLICTOS_MS)
+                } else {
+                    _cuidadores.value = dbHelper.obtenerCuidadoresVinculados(owner)
+                    _pautasPropias.value = dbHelper.obtenerPautasActivas(owner, ahora)
+                }
+                _dashboard.value = _dashboard.value.copy(pendingNotifications = dbHelper.contarMensajesPendientes(owner))
+                Recordatorios.programar(getApplication(),
+                    dbHelper.proximasDosis(owner, esCuidador, ahora, ahora + VENTANA_RECORDATORIOS_MS), esCuidador)
+                _cambios.value = ahora
+            } catch (e: Exception) {
+                Log.e(TAG, "Error recargando datos: ${e.message}")
+            }
         }
     }
 
-    private fun startP2PNode(privateKey: PrivKey?) {
+    fun refreshCounters() = recargar()
+
+    private fun startP2PNode() {
         viewModelScope.launch(Dispatchers.IO) {
             _dashboard.value = _dashboard.value.copy(connectionStatus = ConnectionStatus.Connecting)
             try {
-                // Sin la identidad real no se puede firmar: una clave aleatoria haría
-                // que todos los pares rechazaran los mensajes, así que se falla claramente
-                val privKey: PrivKey = checkNotNull(privateKey) { "Identidad criptográfica no disponible" }
-                val node = messagingService.start(privKey, _dashboard.value.ownerPeerId)
+                // Sin la identidad real no se puede firmar: se falla claramente
+                val privKey = checkNotNull(storedPrivateKey) { "Identidad criptográfica no disponible" }
+                val node = messagingService.start(privKey, currentOwnerPeerId)
                 activeHost = node
-                Log.i(TAG, "✅ Nodo P2P activo. PeerId=${node.peerId}")
                 _dashboard.value = _dashboard.value.copy(
-                    connectionStatus  = ConnectionStatus.Connected,
-                    lastSyncTimestamp = System.currentTimeMillis()
-                )
+                    connectionStatus = ConnectionStatus.Connected,
+                    lastSyncTimestamp = System.currentTimeMillis())
             } catch (e: Exception) {
-                Log.e(TAG, "❌ Error arrancando nodo: ${e.stackTraceToString()}")
-                _dashboard.value = _dashboard.value.copy(
-                    connectionStatus = ConnectionStatus.Error(
-                        "No se pudo iniciar la conexión segura. La app funciona en modo local."
-                    )
-                )
+                Log.e(TAG, "❌ Error arrancando el nodo: ${e.message}")
+                _dashboard.value = _dashboard.value.copy(connectionStatus = ConnectionStatus.Error(
+                    "Sin conexión con el servidor. La app funciona en modo local y enviará los cambios al reconectar."))
             }
         }
     }
 
     fun retryConnection() {
         if (_dashboard.value.connectionStatus is ConnectionStatus.Connecting) return
-        viewModelScope.launch(Dispatchers.IO) {
-            _dashboard.value = _dashboard.value.copy(connectionStatus = ConnectionStatus.Connecting)
-            try {
-                val privKey = checkNotNull(storedPrivateKey) { "Identidad criptográfica no disponible" }
-                activeHost?.stop()
-                activeHost = null
-                val node = messagingService.start(privKey, _dashboard.value.ownerPeerId)
-                activeHost = node
-                Log.i(TAG, "✅ Reconexión exitosa.")
-                _dashboard.value = _dashboard.value.copy(
-                    connectionStatus  = ConnectionStatus.Connected,
-                    lastSyncTimestamp = System.currentTimeMillis()
-                )
-            } catch (e: Exception) {
-                Log.e(TAG, "❌ Retry fallido: ${e.stackTraceToString()}")
-                _dashboard.value = _dashboard.value.copy(
-                    connectionStatus = ConnectionStatus.Error("No se pudo reconectar.")
-                )
-            }
-        }
+        startP2PNode()
     }
 
-    suspend fun sendRecord(destinationCircuitAddr: String, record: MedicalRecord) = withContext(Dispatchers.IO) {
-        messagingService.enviarRegistroMedico(destinationCircuitAddr.substringAfterLast("/"), record)
-    }
-
-    private fun loadDashboardCounters() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val owner    = _dashboard.value.ownerPeerId
-                val patients = dbHelper.obtenerPacientesClinico(owner)
-                _dashboard.value = _dashboard.value.copy(patientCount = patients.size)
-            } catch (e: Exception) {
-                Log.e(TAG, "Error cargando contadores: ${e.message}")
-            }
-        }
-    }
-
-    fun refreshCounters() { loadDashboardCounters() }
+    // ══════════════════════════════════════════════════════════════
+    // Vinculación
+    // ══════════════════════════════════════════════════════════════
 
     /**
-     * CUIDADOR: desvincula a un paciente. Se borra ya del directorio local y se
-     * encola el aviso UNLINK_DOCTOR para que el paciente revoque la autorización y
-     * la clave de este cuidador; si no está conectado, le llega al volver. La clave
-     * del paciente se borra en cuanto confirma el aviso.
+     * PACIENTE: genera un código de vinculación de un solo uso (válido 15 min)
+     * para mostrarlo en el QR. Cada apertura del diálogo crea uno nuevo.
+     */
+    suspend fun generarCodigoVinculacion(): String = withContext(Dispatchers.IO) {
+        val owner = currentOwnerPeerId
+        val token = PairingCode.generarToken()
+        val clave = messagingService.claveCifradoActual()
+        dbHelper.guardarCodigoVinculacion(owner, token, System.currentTimeMillis() + PairingCode.VALIDEZ_MS)
+        PairingCode.codificar(owner, token, clave.epoch, clave.publicKey)
+    }
+
+    /**
+     * CUIDADOR: vincula un paciente a partir del código leído de su QR. El
+     * paciente solo queda guardado si devuelve un ACK firmado (aceptó el código).
+     */
+    fun linkPatient(fullName: String, pairingCode: String, allergies: String = "") {
+        viewModelScope.launch(Dispatchers.IO) {
+            val owner = currentOwnerPeerId
+            val code = PairingCode.parse(pairingCode)
+            if (code == null) {
+                _linkEvents.emit(LinkResult(false, "Código no válido. Escanea el QR del paciente o copia su código completo."))
+                return@launch
+            }
+            val node = activeHost
+            if (node == null) {
+                _linkEvents.emit(LinkResult(false, "Sin conexión: la vinculación necesita red."))
+                return@launch
+            }
+            val patient = Patient(
+                fullName = fullName.trim(), peerId = code.peerId, allergies = allergies.trim(),
+                avatarColorIndex = (fullName.hashCode() and 0x7FFFFFFF) % 8,
+                lastSyncAt = System.currentTimeMillis())
+            val yaExistia = dbHelper.obtenerPacientePorPeerId(code.peerId, owner) != null
+            try {
+                // Se guarda ANTES de enviar: al aceptar, el paciente envía enseguida su
+                // historial firmado y este dispositivo debe reconocerlo ya como paciente
+                if (!yaExistia) dbHelper.insertarPaciente(patient, owner)
+                val aceptado = messagingService.vincularPaciente(node, code.peerId, _dashboard.value.displayName,
+                    code.token, code.keyEpoch, code.keyPub)
+                if (!aceptado) {
+                    if (!yaExistia) dbHelper.eliminarPaciente(patient.id, revocarClave = false)
+                    _linkEvents.emit(LinkResult(false,
+                        "El paciente no aceptó la vinculación: debe tener la app abierta y el código no puede estar caducado ni usado."))
+                    return@launch
+                }
+                recargar()
+                _linkEvents.emit(LinkResult(true, "Paciente ${patient.fullName} vinculado."))
+            } catch (e: Exception) {
+                Log.e(TAG, "Error vinculando paciente: ${e.message}")
+                if (!yaExistia) runCatching { dbHelper.eliminarPaciente(patient.id, revocarClave = false) }
+                _linkEvents.emit(LinkResult(false, "Error al vincular el paciente."))
+            }
+        }
+    }
+
+    /**
+     * CUIDADOR: deja de atender a un paciente. Se borra ya del directorio local y
+     * se encola el aviso para que el paciente revoque su autorización; si no está
+     * conectado, le llega al volver. La clave del paciente se borra al confirmarse.
      */
     fun desvincularPaciente(patientId: String, patientPeerId: String, onDone: () -> Unit = {}) {
         viewModelScope.launch(Dispatchers.IO) {
-            messagingService.enviarDesvinculacion(patientPeerId)
-            dbHelper.eliminarPacienteClinico(patientId, revocarClave = false)
-            loadDashboardCounters()
-            loadPacientesDoctor()
-            loadAlertasPendientes()
+            messagingService.darseDeBajaDePaciente(patientPeerId)
+            dbHelper.eliminarPaciente(patientId, revocarClave = false)
+            recargar()
             withContext(Dispatchers.Main) { onDone() }
         }
     }
 
     /**
-     * Renueva ahora la clave de cifrado del dispositivo y la distribuye a los
-     * pares conectados; los demás la recibirán cuando vuelvan a conectarse.
+     * PACIENTE: retira a un cuidador. Desde este momento su dispositivo deja de
+     * aceptar sus mensajes y de recibir datos nuevos; el aviso le llega cuando se
+     * conecte. Lo que ya tenía en su móvil no se puede borrar a distancia.
+     */
+    fun desvincularCuidador(cuidadorPeerId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            messagingService.desvincularCuidador(cuidadorPeerId)
+            recargar()
+        }
+    }
+
+    /**
+     * Renueva ahora la clave de cifrado y la distribuye a los pares conectados;
+     * los demás la recibirán cuando vuelvan a conectarse.
      */
     fun rotarClaveCifrado(onResult: (String) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -297,206 +321,68 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /**
-     * PACIENTE: genera un código de vinculación de un solo uso (válido 15 min)
-     * para mostrarlo en el QR. Cada apertura del diálogo crea uno nuevo.
-     */
-    suspend fun generarCodigoVinculacion(): String = withContext(Dispatchers.IO) {
-        val owner = _dashboard.value.ownerPeerId
-        val token = PairingCode.generarToken()
-        val clave = messagingService.claveCifradoActual()
-        dbHelper.guardarCodigoVinculacion(owner, token, System.currentTimeMillis() + PairingCode.VALIDEZ_MS)
-        PairingCode.codificar(owner, token, clave.epoch, clave.publicKey)
-    }
+    // ══════════════════════════════════════════════════════════════
+    // Pautas, tomas y eventos
+    // ══════════════════════════════════════════════════════════════
 
-    /**
-     * CUIDADOR: vincula un paciente a partir del código leído de su QR.
-     * El paciente solo se guarda localmente si devuelve un ACK firmado, es decir,
-     * si aceptó el código; así ambos directorios quedan siempre coherentes.
-     */
-    fun linkPatient(fullName: String, pairingCode: String, allergies: String = "") {
+    fun crearPauta(patientPeerId: String, medicacion: String, dosis: String,
+                   intervaloHoras: Int, fechaInicio: Long, fechaFin: Long) {
         viewModelScope.launch(Dispatchers.IO) {
-            val owner  = _dashboard.value.ownerPeerId
-            val myName = _dashboard.value.displayName
-
-            val code = PairingCode.parse(pairingCode)
-            if (code == null) {
-                _linkEvents.emit(LinkResult(false,
-                    "Código no válido. Escanea el QR del paciente o copia su código completo."))
-                return@launch
-            }
-            val node = activeHost
-            if (node == null) {
-                _linkEvents.emit(LinkResult(false, "Sin conexión: la vinculación necesita red."))
-                return@launch
-            }
-
-            val patient = Patient(
-                fullName         = fullName.trim(),
-                peerId           = code.peerId,
-                allergies        = allergies.trim(),
-                avatarColorIndex = (fullName.hashCode() and 0x7FFFFFFF) % 8,
-                lastSyncAt       = System.currentTimeMillis()
-            )
-            try {
-                // Se guarda ANTES de enviar: al aceptar, el paciente envía enseguida
-                // su historial firmado y este dispositivo debe reconocerlo ya como paciente
-                dbHelper.insertarPacienteClinico(patient, owner)
-                val aceptado = messagingService.sendLinkDoctorMessage(
-                    host            = node,
-                    patientPeerId   = code.peerId,
-                    doctorName      = myName,
-                    pairingToken    = code.token,
-                    patientKeyEpoch = code.keyEpoch,
-                    patientKeyPub   = code.keyPub
-                )
-                if (!aceptado) {
-                    dbHelper.eliminarPacienteClinico(patient.id)
-                    _linkEvents.emit(LinkResult(false,
-                        "El paciente no aceptó la vinculación: debe estar conectado y el código no puede estar caducado ni usado."))
-                    return@launch
-                }
-                Log.d(TAG, "✅ Paciente vinculado: ${patient.fullName}")
-                loadDashboardCounters()
-                loadPacientesDoctor() // Recargar lista para el Dropdown
-                _linkEvents.emit(LinkResult(true, "Paciente ${patient.fullName} vinculado."))
-            } catch (e: Exception) {
-                Log.e(TAG, "Error vinculando paciente: ${e.message}")
-                runCatching { dbHelper.eliminarPacienteClinico(patient.id) }
-                _linkEvents.emit(LinkResult(false, "Error al vincular el paciente."))
-            }
-        }
-    }
-
-    fun updateProfile(newName: String, newPhotoUri: String) {
-        if (newName.isBlank()) return
-        val owner = _dashboard.value.ownerPeerId
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                dbHelper.actualizarPerfil(owner, newName.trim(), newPhotoUri)
-                _dashboard.value = _dashboard.value.copy(
-                    displayName = newName.trim(),
-                    photoUri    = newPhotoUri
-                )
-                Log.i(TAG, "Perfil actualizado: $newName | foto=$newPhotoUri")
-            } catch (e: Exception) {
-                Log.e(TAG, "Error actualizando perfil: ${e.message}")
-            }
-        }
-    }
-
-    fun copyPhotoToPrivateDir(context: Context, sourceUriString: String): String {
-        return try {
-            val sourceUri = android.net.Uri.parse(sourceUriString)
-            val destFile  = File(context.filesDir, "profile_${_dashboard.value.ownerPeerId}.jpg")
-            context.contentResolver.openInputStream(sourceUri)?.use { input ->
-                destFile.outputStream().use { output -> input.copyTo(output) }
-            }
-            destFile.absolutePath
-        } catch (e: Exception) {
-            Log.e(TAG, "Error copiando foto: ${e.message}")
-            ""
-        }
-    }
-
-    suspend fun getMedicosVinculados(): List<MedicoVinculado> =
-        withContext(Dispatchers.IO) {
-            try {
-                dbHelper.obtenerMedicosVinculados(_dashboard.value.ownerPeerId)
-            } catch (e: Exception) {
-                Log.e(TAG, "Error cargando médicos vinculados: ${e.message}")
-                emptyList()
-            }
-        }
-
-    suspend fun getOwnAllergies(): String = withContext(Dispatchers.IO) {
-        dbHelper.obtenerPacienteClinicoPorPeerId(
-            peerId = _dashboard.value.ownerPeerId,
-            ownerPeerId = _dashboard.value.ownerPeerId
-        )?.allergies ?: ""
-    }
-
-    fun updateOwnAllergies(allergies: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            dbHelper.actualizarAlergiasPaciente(
-                peerId      = _dashboard.value.ownerPeerId,
-                ownerPeerId = _dashboard.value.ownerPeerId,
-                allergies   = allergies
-            )
-        }
-    }
-
-    fun crearPauta(
-        patientPeerId: String,
-        medicacion: String,
-        dosis: String,
-        intervaloHoras: Int, // <-- CAMBIADO: Antes frecuenciaDiaria
-        fechaInicio: Long,
-        fechaFin: Long
-    ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val owner = _dashboard.value.ownerPeerId
-            val pauta = com.alberto.medp2p_poc.data.model.PautaMedicaV2(
-                patientPeerId       = patientPeerId,
-                doctorCreatorPeerId = owner,
-                medicacion          = medicacion,
-                dosis               = dosis,
-                intervaloHoras      = intervaloHoras, // <-- CAMBIADO
-                fechaInicio         = fechaInicio,
-                fechaFin            = fechaFin
-            )
-            dbHelper.insertarPautaMedicaV2(pauta)
-            loadAlertasPendientes()
-            Log.d(TAG, "✅ Pauta creada: ${pauta.medicacion}")
-
-            // Offline-First: se encola aunque no haya conexión y se envía al recuperarla
-            messagingService.enviarPauta(pauta)
+            val pauta = Pauta(pacientePeerId = patientPeerId, autorPeerId = currentOwnerPeerId,
+                medicacion = medicacion.trim(), dosis = dosis.trim(), intervaloHoras = intervaloHoras,
+                fechaInicio = fechaInicio, fechaFin = fechaFin)
+            // Offline-first: se guarda y se encola aunque no haya conexión
+            messagingService.registrarPauta(pauta)
+            recargar()
         }
     }
 
     /**
-     * Registra la toma de una dosis prevista. Si esa misma dosis ya consta como
-     * administrada (por este u otro cuidador), no se registra: se emite
-     * [dosisYaRegistrada] para que la UI pida confirmación explícita, y solo con
+     * Registra la toma de una dosis prevista. Si esa dosis ya consta como
+     * administrada (por este u otro cuidador) no se registra: se emite
+     * [dosisYaRegistrada] para que la interfaz pida confirmación, y solo con
      * [forzar] = true se guarda (quedando marcada como conflicto para todos).
      */
-    fun registrarSuministro(
-        alerta: AlertaDosis,
-        temperatura: Float? = null,
-        sintomas: String? = null,
-        notas: String? = null,
-        forzar: Boolean = false
-    ) {
+    fun registrarSuministro(alerta: AlertaDosis, temperatura: Float? = null, sintomas: String? = null,
+                            notas: String? = null, forzar: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO) {
-            val owner = _dashboard.value.ownerPeerId
+            val owner = currentOwnerPeerId
             val pauta = alerta.pauta
             val previa = dbHelper.obtenerTomaDeDosis(pauta.id, alerta.dosisProgramada)
             if (previa != null && !forzar) {
-                val nombre = when {
-                    previa.administradoPorPeerId == owner -> "ti"
-                    else -> runCatching { json.decodeFromString<SuministroPayload>(previa.contenidoFirmado).administradoPorNombre }
+                val nombre = if (previa.autorPeerId == owner) "ti" else
+                    runCatching { json.decodeFromString<TomaPayload>(previa.contenidoFirmado).autorNombre }
                         .getOrNull()?.takeIf { it.isNotBlank() } ?: "otro cuidador"
-                }
                 _dosisYaRegistrada.emit(DosisYaRegistrada(alerta, nombre, previa.timestamp, temperatura, sintomas, notas))
                 return@launch
             }
-            val registro = com.alberto.medp2p_poc.data.model.RegistroSuministro(
-                pautaId                  = pauta.id,
-                patientPeerId            = pauta.patientPeerId,
-                doctorAdministeredPeerId = owner,
-                temperatura              = temperatura,
-                sintomas                 = sintomas,
-                notas                    = notas,
-                dosisProgramada          = alerta.dosisProgramada
-            )
-            dbHelper.insertarRegistroSuministro(registro)
-            loadAlertasPendientes()
-            Log.d(TAG, "✅ Suministro registrado: pauta=${pauta.id} dosis=${alerta.dosisProgramada}" +
-                if (previa != null) " (DUPLICADA, confirmada por el cuidador)" else "")
+            val toma = RegistroToma(pautaId = pauta.id, pacientePeerId = pauta.pacientePeerId, autorPeerId = owner,
+                temperatura = temperatura, sintomas = sintomas, notas = notas, dosisProgramada = alerta.dosisProgramada)
+            messagingService.registrarToma(toma, _dashboard.value.displayName)
+            recargar()
+        }
+    }
 
-            // Offline-First: se encola aunque no haya conexión; el paciente lo
-            // replicará a sus demás cuidadores
-            messagingService.enviarSuministro(registro, _dashboard.value.displayName)
+    /** CUIDADOR: suspende una pauta (deja de generar dosis y recordatorios para todos). */
+    fun suspenderPauta(pauta: Pauta, motivo: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            messagingService.registrarEvento(EventoClinico(tipo = TipoEvento.SUSPENDER_PAUTA, objetivoId = pauta.id,
+                pacientePeerId = pauta.pacientePeerId, autorPeerId = currentOwnerPeerId, motivo = motivo.trim()),
+                _dashboard.value.displayName)
+            recargar()
+            _linkEvents.emit(LinkResult(true, "Pauta de ${pauta.medicacion} suspendida."))
+        }
+    }
+
+    /** CUIDADOR: anula una toma que registró por error. Solo su autor puede hacerlo. */
+    fun anularToma(tomaId: String, pacientePeerId: String, autorPeerId: String, motivo: String) {
+        if (autorPeerId != currentOwnerPeerId) return
+        viewModelScope.launch(Dispatchers.IO) {
+            messagingService.registrarEvento(EventoClinico(tipo = TipoEvento.ANULAR_TOMA, objetivoId = tomaId,
+                pacientePeerId = pacientePeerId, autorPeerId = currentOwnerPeerId, motivo = motivo.trim()),
+                _dashboard.value.displayName)
+            recargar()
+            _linkEvents.emit(LinkResult(true, "Toma anulada. La dosis vuelve a figurar como pendiente."))
         }
     }
 
@@ -507,118 +393,139 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     fun comprobarSincronizacion(patientPeerId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             if (::messagingService.isInitialized) messagingService.comprobarContacto(patientPeerId)
-            loadPacientesDoctor()
+            recargar()
         }
     }
 
-    private val json = Json { ignoreUnknownKeys = true }
+    // ══════════════════════════════════════════════════════════════
+    // Notas
+    // ══════════════════════════════════════════════════════════════
+
+    /** Envía una nota libre a [destPeerId] sobre el paciente [pacientePeerId]. */
+    fun enviarNota(destPeerId: String, pacientePeerId: String, texto: String) {
+        if (texto.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            messagingService.enviarNota(destPeerId, pacientePeerId, texto.trim(), _dashboard.value.displayName)
+            recargar()
+        }
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Perfil
+    // ══════════════════════════════════════════════════════════════
+
+    fun updateProfile(newName: String, newPhotoUri: String) {
+        if (newName.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                dbHelper.actualizarPerfil(currentOwnerPeerId, newName.trim(), newPhotoUri)
+                com.alberto.medp2p_poc.data.security.CajaFuerte.actualizarNombre(getApplication(), newName.trim())
+                _dashboard.value = _dashboard.value.copy(displayName = newName.trim(), photoUri = newPhotoUri)
+            } catch (e: Exception) {
+                Log.e(TAG, "Error actualizando perfil: ${e.message}")
+            }
+        }
+    }
+
+    fun copyPhotoToPrivateDir(context: Context, sourceUriString: String): String = try {
+        val sourceUri = android.net.Uri.parse(sourceUriString)
+        val destFile = File(context.filesDir, "profile_${currentOwnerPeerId}.jpg")
+        context.contentResolver.openInputStream(sourceUri)?.use { input ->
+            destFile.outputStream().use { output -> input.copyTo(output) }
+        }
+        destFile.absolutePath
+    } catch (e: Exception) {
+        Log.e(TAG, "Error copiando foto: ${e.message}")
+        ""
+    }
+
+    /** PACIENTE: sus propias alergias (se guardan en su perfil local). */
+    suspend fun getOwnAllergies(): String = withContext(Dispatchers.IO) {
+        runCatching { dbHelper.obtenerPerfil(currentOwnerPeerId)?.alergias }.getOrNull().orEmpty()
+    }
+
+    fun updateOwnAllergies(allergies: String) {
+        viewModelScope.launch(Dispatchers.IO) { dbHelper.actualizarAlergiasPropias(currentOwnerPeerId, allergies.trim()) }
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Mediciones (validación)
+    // ══════════════════════════════════════════════════════════════
+
+    fun resumenMedidas(): List<RegistroMedidas.Resumen> = RegistroMedidas.resumen(getApplication())
+    fun ficheroMedidas(): File = RegistroMedidas.fichero(getApplication())
+    fun borrarMedidas() { RegistroMedidas.borrar(getApplication()) }
+
+    // ══════════════════════════════════════════════════════════════
+    // Cierre y borrado de la cuenta
+    // ══════════════════════════════════════════════════════════════
 
     override fun onCleared() {
         super.onCleared()
         if (::messagingService.isInitialized) messagingService.shutdown()
-        activeHost?.stop()
         activeHost = null
     }
 
     fun shutdown() {
         if (::messagingService.isInitialized) messagingService.shutdown()
-        activeHost?.stop()
         activeHost = null
         storedPrivateKey = null
         _dashboard.value = DashboardData()
+        _pacientes.value = emptyList()
+        _cuidadores.value = emptyList()
+        _alertasPendientes.value = emptyList()
+        _conflictosDosis.value = emptyList()
+        _pautasPropias.value = emptyList()
     }
+
+    /**
+     * Avisa a todos los vínculos conectados de que la cuenta deja de existir y
+     * después [onComplete] borra los datos locales (AuthViewModel.borrarCuentaLocal).
+     */
     fun eliminarCuenta(onComplete: () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            val myPeerId = _dashboard.value.ownerPeerId
-            val node     = activeHost
-
-            // Notificar a cada médico vinculado antes de borrar datos
-            if (node != null) {
-                val medicos = dbHelper.obtenerMedicosVinculados(myPeerId)
-                medicos.forEach { medico ->
-                    val destAddr = "$RELAY_BASE/p2p-circuit/p2p/${medico.doctorPeerId}"
-                    try {
-                        messagingService.sendUnlinkPatientMessage(node, destAddr, myPeerId)
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Error notificando desvinculacion a ${medico.doctorPeerId}: ${e.message}")
-                    }
-                }
-            }
-            dbHelper.eliminarCuentaCompleta(myPeerId)
-            Log.i(TAG, "Cuenta eliminada: $myPeerId")
-            withContext(Dispatchers.Main) { onComplete() }
-        }
-    }
-    // ══════════════════════════════════════════════════════════════
-    // ══ LÓGICA DE ESCANEO DE FÁRMACOS (HÍBRIDA) ═══════════════════
-    // ══════════════════════════════════════════════════════════════
-
-    /**
-     * Procesa un código de barras escaneado (EAN/UPC).
-     * Sigue la arquitectura Híbrida/Offline-First:
-     * 1. Consulta SQLite (Caché local ultrarrápida).
-     * 2. Si no existe, consulta API pública (AEMPS) en 2º plano.
-     * 3. Si la API responde, guarda en caché y devuelve el nombre.
-     * 4. Si falla (sin red o desconocido), devuelve null.
-     */
-    suspend fun procesarCodigoEscaneado(codigoBarras: String): String? {
-        return withContext(Dispatchers.IO) {
-            // 1. Intento Local (Offline puro)
-            val nombreLocal = dbHelper.obtenerNombreMedicamentoLocal(codigoBarras)
-            if (nombreLocal != null) {
-                Log.d(TAG, "[SCAN] Fármaco encontrado en CACHÉ LOCAL: $nombreLocal")
-                return@withContext nombreLocal
-            }
-
-            // 2. Intento de Red (API CIMA)
-            Log.d(TAG, "[SCAN] Fármaco no cacheado. Consultando API CIMA...")
-            try {
-                // El Código Nacional (CN) español de 6 cifras suele estar en las posiciones 7-12 de un EAN-13
-                val cn = if (codigoBarras.startsWith("847000") && codigoBarras.length == 13) {
-                    codigoBarras.substring(6, 12)
-                } else {
-                    codigoBarras
-                }
-
-                val url = java.net.URL("https://cima.aemps.es/cima/rest/medicamento?cn=$cn")
-                val connection = url.openConnection() as java.net.HttpURLConnection
-                connection.requestMethod = "GET"
-                connection.connectTimeout = 3000 // 3 segundos max para no colgar la UI si no hay cobertura
-                connection.readTimeout = 3000
-
-                if (connection.responseCode == 200) {
-                    val json = connection.inputStream.bufferedReader().use { it.readText() }
-                    // Expresión regular limpia para extraer el "nombre" del JSON sin meter librerías pesadas
-                    val regex = """"nombre"\s*:\s*"([^"]+)"""".toRegex()
-                    val match = regex.find(json)
-                    val nombreApi = match?.groupValues?.get(1)
-
-                    if (nombreApi != null) {
-                        Log.d(TAG, "[SCAN] Fármaco encontrado en API: $nombreApi")
-                        // 3. Guardamos en caché para que el próximo escaneo sea 100% offline
-                        dbHelper.guardarMedicamentoLocal(codigoBarras, nombreApi)
-                        return@withContext nombreApi
-                    }
-                }
-
-                // Si la API no lo encuentra (o responde un 404)
-                Log.w(TAG, "[SCAN] Fármaco desconocido para la API.")
-                return@withContext null
-
-            } catch (e: Exception) {
-                Log.e(TAG, "[SCAN] Error de red o API no disponible: ${e.message}")
-                return@withContext null // Forzamos el Fallback manual pidiendo el nombre al usuario
-            }
+            val avisados = runCatching { messagingService.avisarBajaDeCuenta() }.getOrDefault(0)
+            Log.i(TAG, "Cuenta eliminada; $avisados vínculo(s) avisados.")
+            // Se detiene la red antes de borrar la base de datos, para que nada vuelva a abrirla
+            withContext(Dispatchers.Main) { shutdown(); onComplete() }
         }
     }
 
+    // ══════════════════════════════════════════════════════════════
+    // Escaneo de medicamentos (caché local + API CIMA de la AEMPS)
+    // ══════════════════════════════════════════════════════════════
+
     /**
-     * Llamada manual desde la UI cuando la API falla y el cuidador escribe el nombre a mano.
+     * Nombre del medicamento de un código de barras (EAN). Primero la caché
+     * local (sin red); si no está, la API pública CIMA; si falla, null y el
+     * cuidador lo escribe a mano. Solo se envía el código, nunca datos del paciente.
      */
+    suspend fun procesarCodigoEscaneado(codigoBarras: String): String? = withContext(Dispatchers.IO) {
+        dbHelper.obtenerNombreMedicamentoLocal(codigoBarras)?.let { return@withContext it }
+        try {
+            // El Código Nacional (CN) español de 6 cifras va en las posiciones 7-12 de un EAN-13
+            val cn = if (codigoBarras.startsWith("847000") && codigoBarras.length == 13)
+                codigoBarras.substring(6, 12) else codigoBarras
+            val connection = java.net.URL("https://cima.aemps.es/cima/rest/medicamento?cn=$cn")
+                .openConnection() as java.net.HttpURLConnection
+            connection.connectTimeout = 3000
+            connection.readTimeout = 3000
+            if (connection.responseCode == 200) {
+                val respuesta = connection.inputStream.bufferedReader().use { it.readText() }
+                val nombre = """"nombre"\s*:\s*"([^"]+)"""".toRegex().find(respuesta)?.groupValues?.get(1)
+                if (nombre != null) {
+                    dbHelper.guardarMedicamentoLocal(codigoBarras, nombre)
+                    return@withContext nombre
+                }
+            }
+            null
+        } catch (e: Exception) {
+            Log.e(TAG, "[SCAN] API CIMA no disponible: ${e.message}")
+            null
+        }
+    }
+
     fun guardarFarmacoManual(codigoBarras: String, nombreManual: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            dbHelper.guardarMedicamentoLocal(codigoBarras, nombreManual)
-            Log.i(TAG, "[SCAN] Fármaco introducido y guardado manualmente: $nombreManual")
-        }
+        viewModelScope.launch(Dispatchers.IO) { dbHelper.guardarMedicamentoLocal(codigoBarras, nombreManual.trim()) }
     }
 }

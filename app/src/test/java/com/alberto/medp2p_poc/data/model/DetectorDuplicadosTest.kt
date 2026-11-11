@@ -52,4 +52,14 @@ class DetectorDuplicadosTest {
         )
         assertEquals(setOf("a", "b"), duplicadas(tomas))
     }
+
+    // Si el autor anula una de las dos tomas de la misma dosis, deja de haber conflicto
+    @Test
+    fun tomaAnulada_noCuentaComoDuplicado() {
+        val tomas = listOf(
+            toma("a", "p1", 8.0).copy(dosisProgramada = 8 * hora),
+            toma("b", "p1", 8.2, autor = "C2").copy(dosisProgramada = 8 * hora, anulada = true),
+        )
+        assertEquals(emptySet<String>(), duplicadas(tomas))
+    }
 }

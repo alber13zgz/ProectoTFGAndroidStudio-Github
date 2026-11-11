@@ -1,7 +1,8 @@
 package com.alberto.medp2p_poc.ui.dashboard
 
+import com.alberto.medp2p_poc.ui.nfc.LectorNfcDialog
+import com.alberto.medp2p_poc.ui.nfc.tieneNfc
 import android.content.Intent
-import android.graphics.Bitmap
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Image
@@ -25,9 +26,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -35,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.alberto.medp2p_poc.data.model.UserRole
-import com.alberto.medp2p_poc.ui.qr.generateQrBitmap
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -48,20 +46,20 @@ private object DashColors {
     val PrimaryBlue = Color(0xFF005FB8)
     val PrimaryBlueDark = Color(0xFF003D7A)
     val PrimaryBlueLight = Color(0xFF4A90D9)
-    val AccentMint = Color(0xFF00C9A7)
+    val AccentMint = Color(0xFF00796B)   // contraste 5,3:1 con blanco (WCAG AA)
     val AccentMintBg = Color(0xFFE6FAF5)
-    val WarningAmber = Color(0xFFF59E0B)
+    val WarningAmber = Color(0xFF92400E)
     val WarningAmberBg = Color(0xFFFFF8E1)
-    val ErrorRed = Color(0xFFDC3545)
+    val ErrorRed = Color(0xFFC62828)
     val ErrorRedBg = Color(0xFFFDE8EA)
     val SurfaceWhite = Color(0xFFF8FAFE)
     val CardWhite = Color(0xFFFFFFFF)
     val TextPrimary = Color(0xFF1A1C2B)
-    val TextSecondary = Color(0xFF6B7280)
+    val TextSecondary = Color(0xFF5F6673)
     val DividerLight = Color(0xFFE8EDF2)
     val CountCardBlue = Color(0xFFEBF3FE)
     val CountCardPurple = Color(0xFFF3EEFE)
-    val Purple = Color(0xFF7C3AED)
+    val Purple = Color(0xFF6D28D9)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -78,11 +76,11 @@ fun PantallaDashboardClinico(
 
     var showLinkSheet by remember { mutableStateOf(false) }
     var showManualDialog by remember { mutableStateOf(false) }
-    var showShareQrDialog by remember { mutableStateOf(false) }
+    var showNfcDialog by remember { mutableStateOf(false) }
     var scannedPeerId by remember { mutableStateOf("") }
     var showNuevaPautaSheet by remember { mutableStateOf(false) }
     var showErrorNoPacientes by remember { mutableStateOf(false) }
-    val pacientes by viewModel.pacientesDoctor.collectAsStateWithLifecycle()
+    val pacientes by viewModel.pacientes.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scannerOptions = remember {
         GmsBarcodeScannerOptions.Builder()
@@ -151,14 +149,14 @@ fun PantallaDashboardClinico(
 
             if (alertas.isNotEmpty()) {
                 Text(
-                    text = "Alertas de Medicacion (Hoy)",
+                    text = "Dosis pendientes ahora",
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     color = DashColors.TextPrimary,
                     modifier = Modifier.padding(bottom = 12.dp)
                 )
                 alertas.forEach { alerta ->
-                    val pacienteAsociado = pacientes.find { it.peerId == alerta.pauta.patientPeerId }
+                    val pacienteAsociado = pacientes.find { it.peerId == alerta.pauta.pacientePeerId }
                     val nombrePaciente = pacienteAsociado?.fullName ?: "Paciente desconocido"
 
                     AlertaMedicacionCard(
@@ -166,7 +164,7 @@ fun PantallaDashboardClinico(
                         patientName          = nombrePaciente,
                         ultimaSincronizacion = pacienteAsociado?.lastSyncAt,
                         conectado            = data.connectionStatus is ConnectionStatus.Connected,
-                        onAbrir              = { viewModel.comprobarSincronizacion(alerta.pauta.patientPeerId) },
+                        onAbrir              = { viewModel.comprobarSincronizacion(alerta.pauta.pacientePeerId) },
                         onSuministrada       = { temp, sintomas, notas ->
                             viewModel.registrarSuministro(alerta, temp, sintomas, notas)
                         }
@@ -183,7 +181,7 @@ fun PantallaDashboardClinico(
                     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Outlined.CheckCircle, null, Modifier.size(24.dp), tint = DashColors.AccentMint)
                         Spacer(Modifier.width(12.dp))
-                        Text("No hay medicacion pendiente para hoy",
+                        Text("No hay ninguna dosis pendiente ahora mismo",
                             fontSize = 14.sp, color = DashColors.TextSecondary)
                     }
                 }
@@ -191,7 +189,7 @@ fun PantallaDashboardClinico(
             }
 
             Text(
-                text = "Acciones rapidas",
+                text = "Acciones rápidas",
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
                 color = DashColors.TextPrimary,
@@ -201,7 +199,7 @@ fun PantallaDashboardClinico(
             QuickActionCard(
                 icon = Icons.Outlined.PersonAdd,
                 title = "Vincular paciente",
-                subtitle = "Escanea QR o introduce ID manualmente",
+                subtitle = "Escanea su QR o escribe su código",
                 accentColor = DashColors.PrimaryBlue,
                 onClick = { showLinkSheet = true }
             )
@@ -210,8 +208,8 @@ fun PantallaDashboardClinico(
 
             QuickActionCard(
                 icon = Icons.Outlined.MedicalServices,
-                title = "Nueva pauta medica",
-                subtitle = "Anade medicacion a un paciente vinculado",
+                title = "Nueva pauta",
+                subtitle = "Añade medicación a un paciente vinculado",
                 accentColor = DashColors.AccentMint,
                 onClick = {
                     if (data.patientCount == 0) {
@@ -245,15 +243,15 @@ fun PantallaDashboardClinico(
                     color = DashColors.TextPrimary
                 )
                 Text(
-                    text = "Elige como obtener el ID del paciente",
+                    text = "Elige cómo obtener el código del paciente",
                     fontSize = 13.sp,
                     color = DashColors.TextSecondary,
                     modifier = Modifier.padding(top = 4.dp, bottom = 24.dp)
                 )
                 LinkOptionCard(
                     icon = Icons.Outlined.QrCodeScanner,
-                    title = "Escanear Codigo QR",
-                    subtitle = "Usa la camara para leer el QR del paciente",
+                    title = "Escanear código QR",
+                    subtitle = "Usa la cámara para leer el QR del paciente",
                     color = DashColors.PrimaryBlue,
                     onClick = {
                         showLinkSheet = false
@@ -271,17 +269,27 @@ fun PantallaDashboardClinico(
                                 showManualDialog = true // ¡Abrimos el manual!
                                 android.widget.Toast.makeText(
                                     context,
-                                    "Tu móvil no soporta el escáner de Google. Escribe el ID a mano.",
+                                    "Tu móvil no admite el escáner de Google. Escribe el código a mano.",
                                     android.widget.Toast.LENGTH_LONG
                                 ).show()
                             }
                     }
                 )
+                if (tieneNfc(context)) {
+                    Spacer(Modifier.height(12.dp))
+                    LinkOptionCard(
+                        icon = Icons.Outlined.Nfc,
+                        title = "Acercar los móviles (NFC)",
+                        subtitle = "Lee el código acercando tu móvil al del paciente",
+                        color = DashColors.Purple,
+                        onClick = { showLinkSheet = false; showNfcDialog = true }
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 LinkOptionCard(
                     icon = Icons.Outlined.Edit,
-                    title = "Escribir ID manualmente",
-                    subtitle = "Pega o escribe el codigo del paciente",
+                    title = "Escribir el código a mano",
+                    subtitle = "Pega o escribe el código del paciente",
                     color = DashColors.AccentMint,
                     onClick = {
                         showLinkSheet = false
@@ -292,6 +300,13 @@ fun PantallaDashboardClinico(
                 Spacer(Modifier.height(32.dp))
             }
         }
+    }
+
+    if (showNfcDialog) {
+        LectorNfcDialog(
+            onCodigo = { codigo -> showNfcDialog = false; scannedPeerId = codigo; showManualDialog = true },
+            onDismiss = { showNfcDialog = false }
+        )
     }
 
     if (showManualDialog) {
@@ -306,25 +321,18 @@ fun PantallaDashboardClinico(
         )
     }
 
-    if (showShareQrDialog) {
-        ShareMyQrDialog(
-            peerId = data.displayName,
-            viewModel = viewModel,
-            onDismiss = { showShareQrDialog = false }
-        )
-    }
 
     if (showNuevaPautaSheet) {
         NuevaPautaBottomSheet(
-            viewModel = viewModel, // <-- AÑADIDO: Pasamos el ViewModel a la nueva función
+            viewModel = viewModel,
             pacientes = pacientes,
             onDismiss = { showNuevaPautaSheet = false },
-            onConfirm = { patientPeerId, medicacion, dosis, frecuencia, fechaInicio, fechaFin -> // <-- CAMBIADO el parámetro a frecuencia(intervaloHoras)
+            onConfirm = { patientPeerId, medicacion, dosis, frecuencia, fechaInicio, fechaFin ->
                 viewModel.crearPauta(
                     patientPeerId    = patientPeerId,
                     medicacion       = medicacion,
                     dosis            = dosis,
-                    intervaloHoras   = frecuencia, // <-- CAMBIADO: Antes pasaba a frecuenciaDiaria
+                    intervaloHoras   = frecuencia,
                     fechaInicio      = fechaInicio,
                     fechaFin         = fechaFin
                 )
@@ -354,7 +362,7 @@ fun PantallaDashboardClinico(
             },
             title = {
                 Text(
-                    "Accion requerida",
+                    "Acción necesaria",
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
@@ -362,8 +370,8 @@ fun PantallaDashboardClinico(
             },
             text = {
                 Text(
-                    "No tienes pacientes vinculados en tu directorio. Vincula un paciente " +
-                            "mediante codigo QR o ID manual antes de recetar una pauta medica.",
+                    "Todavía no tienes pacientes vinculados. Vincula a un paciente con su código QR " +
+                            "antes de crear una pauta.",
                     fontSize = 14.sp,
                     color = DashColors.TextSecondary,
                     textAlign = TextAlign.Center,
@@ -417,7 +425,7 @@ private fun LinkOptionCard(
                 Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = DashColors.TextPrimary)
                 Text(subtitle, fontSize = 12.sp, color = DashColors.TextSecondary)
             }
-            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = DashColors.DividerLight)
+            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = DashColors.TextSecondary)
         }
     }
 }
@@ -452,7 +460,7 @@ private fun ManualLinkDialog(
                     label = { Text("Nombre del paciente") }, singleLine = true,
                     shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = peerId, onValueChange = { peerId = it },
-                    label = { Text("Codigo de vinculacion del paciente") }, placeholder = { Text("Pegar aqui el codigo") },
+                    label = { Text("Código de vinculación del paciente") }, placeholder = { Text("Pega aquí el código") },
                     singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = allergies, onValueChange = { allergies = it },
                     label = { Text("Alergias (opcional)") }, singleLine = true,
@@ -482,52 +490,6 @@ private fun ManualLinkDialog(
 }
 
 @Composable
-private fun ShareMyQrDialog(
-    peerId: String,
-    viewModel: DashboardViewModel,
-    onDismiss: () -> Unit
-) {
-    val data by viewModel.dashboard.collectAsStateWithLifecycle()
-    val hostPeerId = viewModel.activeHost?.peerId?.toString() ?: "sin-nodo-activo"
-    val clipboardManager = LocalClipboardManager.current
-
-    val qrBitmap: Bitmap? = remember(hostPeerId) { generateQrBitmap(hostPeerId, 512) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text("Mi codigo de vinculacion", fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
-        },
-        text = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                if (qrBitmap != null) {
-                    Card(shape = RoundedCornerShape(16.dp), elevation = CardDefaults.cardElevation(4.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color.White)) {
-                        Image(bitmap = qrBitmap.asImageBitmap(), contentDescription = "Codigo QR",
-                            modifier = Modifier.size(220.dp).padding(12.dp))
-                    }
-                } else {
-                    Text("No se pudo generar el QR", color = DashColors.ErrorRed)
-                }
-                Spacer(Modifier.height(16.dp))
-                Text(text = hostPeerId, fontSize = 11.sp, color = DashColors.TextSecondary,
-                    textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp))
-                Spacer(Modifier.height(12.dp))
-                OutlinedButton(onClick = { clipboardManager.setText(AnnotatedString(hostPeerId)) },
-                    shape = RoundedCornerShape(12.dp)) {
-                    Icon(Icons.Outlined.ContentCopy, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Copiar al portapapeles", fontSize = 13.sp)
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Cerrar", fontWeight = FontWeight.Bold) } },
-        shape = RoundedCornerShape(24.dp)
-    )
-}
-
-@Composable
 private fun DashboardHeader(displayName: String, role: UserRole) {
     Box(
         modifier = Modifier.fillMaxWidth()
@@ -538,7 +500,7 @@ private fun DashboardHeader(displayName: String, role: UserRole) {
             horizontalArrangement = Arrangement.SpaceBetween) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(saludoSegunHora(), fontSize = 14.sp, color = Color.White.copy(alpha = 0.8f))
-                Text(text = displayName.ifBlank { "Profesional" }, fontSize = 24.sp,
+                Text(text = displayName.ifBlank { "Cuidador" }, fontSize = 24.sp,
                     fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(4.dp))
                 Surface(shape = RoundedCornerShape(8.dp), color = Color.White.copy(alpha = 0.15f)) {
@@ -559,10 +521,10 @@ private fun DashboardHeader(displayName: String, role: UserRole) {
 @Composable
 private fun SyncStatusCard(connectionStatus: ConnectionStatus, lastSyncTimestamp: Long?, onRetry: () -> Unit) {
     val (backgroundColor, iconTint, icon, title, subtitle) = when (connectionStatus) {
-        is ConnectionStatus.Connected -> SyncCardData(DashColors.AccentMintBg, DashColors.AccentMint, Icons.Outlined.CloudDone, "Sincronizacion activa", lastSyncTimestamp?.let { "Ultima: ${formatTimestamp(it)}" } ?: "")
-        is ConnectionStatus.Connecting -> SyncCardData(DashColors.WarningAmberBg, DashColors.WarningAmber, Icons.Outlined.CloudSync, "Conectando…", "Estableciendo canal seguro")
-        is ConnectionStatus.Error -> SyncCardData(DashColors.ErrorRedBg, DashColors.ErrorRed, Icons.Outlined.CloudOff, "Sincronizacion no disponible", connectionStatus.hint)
-        is ConnectionStatus.Disconnected -> SyncCardData(DashColors.WarningAmberBg, DashColors.WarningAmber, Icons.Outlined.CloudOff, "Sin conexion", "Los datos locales estan seguros")
+        is ConnectionStatus.Connected -> SyncCardData(DashColors.AccentMintBg, DashColors.AccentMint, Icons.Outlined.CloudDone, "Conectado", lastSyncTimestamp?.let { "Última actividad: ${formatTimestamp(it)}" } ?: "")
+        is ConnectionStatus.Connecting -> SyncCardData(DashColors.WarningAmberBg, DashColors.WarningAmber, Icons.Outlined.CloudSync, "Conectando…", "Estableciendo la conexión cifrada")
+        is ConnectionStatus.Error -> SyncCardData(DashColors.ErrorRedBg, DashColors.ErrorRed, Icons.Outlined.CloudOff, "Sin conexión", connectionStatus.hint)
+        is ConnectionStatus.Disconnected -> SyncCardData(DashColors.WarningAmberBg, DashColors.WarningAmber, Icons.Outlined.CloudOff, "Sin conexión", "Los cambios se guardan en el móvil y se enviarán al reconectar")
     }
     Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp),
         elevation = CardDefaults.cardElevation(6.dp),
@@ -623,7 +585,7 @@ private fun QuickActionCard(icon: ImageVector, title: String, subtitle: String,
                 Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = DashColors.TextPrimary)
                 Text(subtitle, fontSize = 12.sp, color = DashColors.TextSecondary)
             }
-            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = DashColors.DividerLight)
+            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp), tint = DashColors.TextSecondary)
         }
     }
 }
@@ -655,12 +617,12 @@ internal fun ConflictosDosisCard(
             }
             Spacer(Modifier.height(6.dp))
             conflictos.forEach { c ->
-                val paciente = pacientes.find { it.peerId == c.patientPeerId }?.fullName ?: "Paciente"
+                val paciente = pacientes.find { it.peerId == c.pacientePeerId }?.fullName ?: "Paciente"
                 Text("• ${c.medicacion} ($paciente): la dosis de las ${fechaHora(c.dosisProgramada)} " +
                         "se ha registrado ${c.veces} veces.", fontSize = 13.sp, color = DashColors.TextPrimary)
             }
             Spacer(Modifier.height(6.dp))
-            Text("Comprobad entre los cuidadores qué se ha administrado realmente y revisad el historial de tomas del paciente.",
+            Text("Comprobad entre los cuidadores qué se ha administrado realmente. Quien registró una toma por error puede anularla desde el historial de tomas del paciente.",
                 fontSize = 12.sp, color = DashColors.TextSecondary)
         }
     }
@@ -726,9 +688,10 @@ internal fun AlertaMedicacionCard(
                 onClick = { onAbrir(); showConfirmDialog = true },
                 shape = RoundedCornerShape(10.dp),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.heightIn(min = 48.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = DashColors.AccentMint)
             ) {
-                Text("Suministrada", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("Administrada", fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -772,7 +735,7 @@ internal fun AlertaMedicacionCard(
                         }
                     }
                     Divider(color = DashColors.DividerLight, modifier = Modifier.padding(vertical = 8.dp))
-                    Text("Registro clinico (Opcional)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("Registro clínico (opcional)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
 
                     OutlinedTextField(
                         value = temperaturaText,
@@ -784,7 +747,7 @@ internal fun AlertaMedicacionCard(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    Text("Sintomas observados:", fontSize = 12.sp, color = DashColors.TextSecondary)
+                    Text("Síntomas observados:", fontSize = 12.sp, color = DashColors.TextSecondary)
                     posiblesSintomas.forEach { sintoma ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -823,7 +786,7 @@ internal fun AlertaMedicacionCard(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = DashColors.AccentMint),
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("Confirmar y Guardar", fontWeight = FontWeight.Bold) }
+                ) { Text("Confirmar y guardar", fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
                 TextButton(
@@ -841,7 +804,7 @@ private data class SyncCardData(val bg: Color, val tint: Color, val icon: ImageV
 
 private fun saludoSegunHora(): String {
     val hora = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
-    return when { hora < 7 -> "Buenas noches,"; hora < 13 -> "Buenos dias,"; hora < 20 -> "Buenas tardes,"; else -> "Buenas noches," }
+    return when { hora < 7 -> "Buenas noches,"; hora < 13 -> "Buenos días,"; hora < 20 -> "Buenas tardes,"; else -> "Buenas noches," }
 }
 
 private fun formatTimestamp(timestamp: Long): String {
@@ -897,9 +860,9 @@ private fun NuevaPautaBottomSheet(
                 .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text("Nueva Pauta Medica", fontSize = 20.sp,
+            Text("Nueva pauta", fontSize = 20.sp,
                 fontWeight = FontWeight.Bold, color = DashColors.TextPrimary)
-            Text("Introduce la duracion del tratamiento", fontSize = 12.sp, color = DashColors.TextSecondary)
+            Text("Introduce la duración del tratamiento", fontSize = 12.sp, color = DashColors.TextSecondary)
 
             ExposedDropdownMenuBox(
                 expanded = dropdownExpanded,
@@ -928,7 +891,7 @@ private fun NuevaPautaBottomSheet(
             OutlinedTextField(
                 value = medicacion,
                 onValueChange = { medicacion = it },
-                label = { Text("Medicacion") },
+                label = { Text("Medicamento") },
                 placeholder = { Text("Ej: Ibuprofeno o escanear caja") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
@@ -996,7 +959,7 @@ private fun NuevaPautaBottomSheet(
             OutlinedTextField(
                 value = duracionDiasText,
                 onValueChange = { if (it.all(Char::isDigit) && it.length <= 3) duracionDiasText = it },
-                label = { Text("Duracion del tratamiento (dias)") },
+                label = { Text("Duración del tratamiento (días)") },
                 placeholder = { Text("Ej: 7, 14, 30") },
                 singleLine = true,
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
@@ -1018,7 +981,7 @@ private fun NuevaPautaBottomSheet(
                         val fechaFin    = fechaInicio + (duracionDias * 86_400_000L)
                         onConfirm(selectedPatient!!.peerId, medicacion, dosis, frecuencia, fechaInicio, fechaFin)
                     } else {
-                        Toast.makeText(context, "Falta rellenar algun campo o seleccionar paciente", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Falta rellenar algún campo o seleccionar el paciente", Toast.LENGTH_SHORT).show()
                     }
                 },
                 enabled  = !isSearchingDrug,
@@ -1028,7 +991,7 @@ private fun NuevaPautaBottomSheet(
             ) {
                 Icon(Icons.Outlined.MedicalServices, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Crear Pauta", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Crear pauta", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
         }
     }

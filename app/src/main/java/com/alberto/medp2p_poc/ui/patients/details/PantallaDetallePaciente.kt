@@ -1,7 +1,6 @@
 package com.alberto.medp2p_poc.ui.patients.detail
 
 import android.widget.Toast
-import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -22,14 +21,19 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.alberto.medp2p_poc.data.model.MedicalRecord
+import com.alberto.medp2p_poc.data.db.AppDatabaseHelper.PautaSuspendida
+import com.alberto.medp2p_poc.data.model.NotaClinica
 import com.alberto.medp2p_poc.data.model.Patient
+import com.alberto.medp2p_poc.data.model.Pauta
 import com.alberto.medp2p_poc.data.model.TomaHistorial
 import com.alberto.medp2p_poc.ui.dashboard.DashboardViewModel
 import kotlinx.coroutines.launch
@@ -37,35 +41,32 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// ── IMPORTS DEL ESCÁNER (AÑADIDOS) ──
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 
-private const val RELAY_BASE_ADDR =
-    "/ip4/13.48.59.216/tcp/4001/p2p/12D3KooWGYM8gTNoodKe3YqBAoxanGLJS44YsA118iD2juHtuXhV"
-
+// Colores con contraste mínimo de 4,5:1 sobre blanco para el texto (WCAG 2.1 AA).
+// Los tonos claros (…Bg) solo se usan como fondo.
 private object DetailColors {
     val PrimaryBlue      = Color(0xFF005FB8)
     val PrimaryBlueDark  = Color(0xFF003D7A)
-    val PrimaryBlueLight = Color(0xFF4A90D9)
-    val AccentMint       = Color(0xFF00C9A7)
+    val AccentMint       = Color(0xFF00796B)
     val AccentMintBg     = Color(0xFFE6FAF5)
     val SurfaceWhite     = Color(0xFFF8FAFE)
     val CardWhite        = Color(0xFFFFFFFF)
     val TextPrimary      = Color(0xFF1A1C2B)
-    val TextSecondary    = Color(0xFF6B7280)
+    val TextSecondary    = Color(0xFF5F6673)
     val DividerLight     = Color(0xFFE8EDF2)
-    val ErrorRed         = Color(0xFFDC3545)
-    val WarningAmber     = Color(0xFFF59E0B)
+    val ErrorRed         = Color(0xFFC62828)
+    val WarningAmber     = Color(0xFF92400E)
     val WarningAmberBg   = Color(0xFFFFF8E1)
-    val Purple           = Color(0xFF7C3AED)
+    val Purple           = Color(0xFF6D28D9)
     val PurpleBg         = Color(0xFFF3EEFE)
     val BlueBg           = Color(0xFFEBF3FE)
 
     val AvatarPalette = listOf(
-        Color(0xFF005FB8), Color(0xFF00C9A7), Color(0xFF7C3AED),
-        Color(0xFFE65100), Color(0xFF2E7D32), Color(0xFFC62828),
+        Color(0xFF005FB8), Color(0xFF00796B), Color(0xFF6D28D9),
+        Color(0xFFB45309), Color(0xFF2E7D32), Color(0xFFC62828),
         Color(0xFF0277BD), Color(0xFF6D4C41)
     )
 }
@@ -78,11 +79,12 @@ fun PantallaDetallePaciente(
     onBack: () -> Unit
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val owner = dashboardViewModel.currentOwnerPeerId
 
-    LaunchedEffect(peerId) { viewModel.loadPatientDetail(peerId, dashboardViewModel.currentOwnerPeerId) }
-    // Cada sincronización P2P (p. ej. un suministro de otro cuidador) refresca las tomas
-    val ultimaSync = dashboardViewModel.dashboard.collectAsStateWithLifecycle().value.lastSyncTimestamp
-    LaunchedEffect(ultimaSync) { viewModel.recargarTomas(peerId) }
+    // Cada cambio de datos (sincronización, pauta o toma nueva…) recarga la ficha
+    val cambios by dashboardViewModel.cambios.collectAsStateWithLifecycle()
+    LaunchedEffect(peerId, cambios) { viewModel.loadPatientDetail(peerId, owner) }
+
     when {
         state.isLoading -> {
             Box(modifier = Modifier.fillMaxSize().background(DetailColors.SurfaceWhite),
@@ -90,40 +92,24 @@ fun PantallaDetallePaciente(
                 CircularProgressIndicator(color = DetailColors.PrimaryBlue, strokeWidth = 3.dp)
             }
         }
-        state.errorMessage != null -> {
-            ErrorState(message = state.errorMessage!!, onBack = onBack)
-        }
+        state.errorMessage != null -> ErrorState(message = state.errorMessage!!, onBack = onBack)
         state.patient != null -> {
             PatientDetailContent(
-                dashboardViewModel = dashboardViewModel, // <-- AÑADIDO: Pasamos el ViewModel para el escáner
-                patient       = state.patient!!,
-                medications   = state.activeMedications,
-                pautasActivas = state.pautasActivas,
-                history       = state.medicalHistory,
-                tomas         = state.tomas,
-                onBack        = onBack,
-                onAddNote = { nota ->
-                    val destinationAddr = "$RELAY_BASE_ADDR/p2p-circuit/p2p/$peerId"
-                    viewModel.addClinicalNote(
-                        peerId                 = peerId,
-                        noteText               = nota,
-                        dashboardViewModel     = dashboardViewModel,
-                        destinationCircuitAddr = destinationAddr
-                    )
-                },
-                onAddPrescription = { medId, hours ->
-                    viewModel.addPrescription(peerId, medId, hours)
-                },
+                dashboardViewModel = dashboardViewModel,
+                patient            = state.patient!!,
+                ownerPeerId        = owner,
+                pautasActivas      = state.pautasActivas,
+                pautasSuspendidas  = state.pautasSuspendidas,
+                notas              = state.notas,
+                tomas              = state.tomas,
+                onBack             = onBack,
+                onAddNote          = { nota -> dashboardViewModel.enviarNota(peerId, peerId, nota) },
                 onAddPauta = { medicacion, dosis, intervalo, fechaInicio, fechaFin ->
-                    dashboardViewModel.crearPauta(
-                        patientPeerId    = peerId,
-                        medicacion       = medicacion,
-                        dosis            = dosis,
-                        intervaloHoras   = intervalo,
-                        fechaInicio      = fechaInicio,
-                        fechaFin         = fechaFin
-                    )
-                    viewModel.loadPatientDetail(peerId, dashboardViewModel.currentOwnerPeerId)
+                    dashboardViewModel.crearPauta(peerId, medicacion, dosis, intervalo, fechaInicio, fechaFin)
+                },
+                onSuspenderPauta = { pauta, motivo -> dashboardViewModel.suspenderPauta(pauta, motivo) },
+                onAnularToma = { toma, motivo ->
+                    dashboardViewModel.anularToma(toma.id, peerId, toma.autorPeerId, motivo)
                 }
             )
         }
@@ -133,25 +119,27 @@ fun PantallaDetallePaciente(
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun PatientDetailContent(
-    dashboardViewModel: DashboardViewModel, // <-- AÑADIDO
+    dashboardViewModel: DashboardViewModel,
     patient: Patient,
-    medications: List<ActiveMedication>,
-    pautasActivas: List<com.alberto.medp2p_poc.data.model.PautaMedicaV2>,
-    history: List<MedicalRecord>,
+    ownerPeerId: String,
+    pautasActivas: List<Pauta>,
+    pautasSuspendidas: List<PautaSuspendida>,
+    notas: List<NotaClinica>,
     tomas: List<TomaHistorial>,
     onBack: () -> Unit,
     onAddNote: (String) -> Unit,
-    onAddPrescription: (medicamentoId: String, intervaloHoras: Int) -> Unit,
-    onAddPauta: (medicacion: String, dosis: String, intervalo: Int, fechaInicio: Long, fechaFin: Long) -> Unit
+    onAddPauta: (medicacion: String, dosis: String, intervalo: Int, fechaInicio: Long, fechaFin: Long) -> Unit,
+    onSuspenderPauta: (Pauta, String) -> Unit,
+    onAnularToma: (TomaHistorial, String) -> Unit
 ) {
     val hayDuplicados = tomas.any { it.posibleDuplicado }
     val tabs = listOf(
         TabInfo("Datos",      Icons.Outlined.Person),
-        TabInfo("Medicacion", Icons.Outlined.MedicalServices),
+        TabInfo("Medicación", Icons.Outlined.MedicalServices),
         TabInfo(if (hayDuplicados) "Tomas ⚠" else "Tomas", Icons.Outlined.History),
         TabInfo("Notas",      Icons.Outlined.Description)
     )
-    val pagerState    = rememberPagerState(pageCount = { tabs.size })
+    val pagerState     = rememberPagerState(pageCount = { tabs.size })
     val coroutineScope = rememberCoroutineScope()
     var showNuevaPautaSheet by remember { mutableStateOf(false) }
 
@@ -184,7 +172,8 @@ private fun PatientDetailContent(
                             color = if (selected) DetailColors.PrimaryBlue else DetailColors.TextSecondary)
                     },
                     icon = {
-                        Icon(imageVector = tab.icon, contentDescription = tab.title,
+                        // El texto de la pestaña ya la describe: el icono es decorativo
+                        Icon(imageVector = tab.icon, contentDescription = null,
                             modifier = Modifier.size(18.dp),
                             tint = if (selected) DetailColors.PrimaryBlue else DetailColors.TextSecondary)
                     }
@@ -196,18 +185,19 @@ private fun PatientDetailContent(
             when (page) {
                 0 -> TabDatosPersonales(patient = patient)
                 1 -> TabMedicaciones(
-                    medications      = medications,
-                    pautasActivas    = pautasActivas,
-                    onOpenNuevaPauta = { showNuevaPautaSheet = true }
+                    pautasActivas     = pautasActivas,
+                    pautasSuspendidas = pautasSuspendidas,
+                    onOpenNuevaPauta  = { showNuevaPautaSheet = true },
+                    onSuspender       = onSuspenderPauta
                 )
-                2 -> TabTomas(tomas = tomas)
-                3 -> TabHistorial(history = history, onAddNote = onAddNote)
+                2 -> TabTomas(tomas = tomas, ownerPeerId = ownerPeerId, onAnular = onAnularToma)
+                3 -> TabNotas(notas = notas, onAddNote = onAddNote)
             }
         }
 
         if (showNuevaPautaSheet) {
             NuevaPautaPacienteBottomSheet(
-                viewModel   = dashboardViewModel, // <-- AÑADIDO
+                viewModel   = dashboardViewModel,
                 patientName = patient.fullName,
                 onDismiss   = { showNuevaPautaSheet = false },
                 onConfirm   = { medicacion, dosis, intervalo, fechaInicio, fechaFin ->
@@ -245,19 +235,20 @@ private fun PatientDetailHeader(patient: Patient, onBack: () -> Unit) {
                 Spacer(Modifier.width(16.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(text = patient.fullName, fontSize = 22.sp, fontWeight = FontWeight.Bold,
-                        color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() })
                     Text(text = "Vinculado el ${formatDate(patient.linkedAt)}", fontSize = 12.sp,
-                        color = Color.White.copy(alpha = 0.7f))
+                        color = Color.White.copy(alpha = 0.85f))
                     if (patient.allergies.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
-                        Surface(shape = RoundedCornerShape(8.dp), color = DetailColors.ErrorRed.copy(alpha = 0.2f)) {
+                        Surface(shape = RoundedCornerShape(8.dp), color = DetailColors.ErrorRed) {
                             Row(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Outlined.Warning, contentDescription = null,
                                     modifier = Modifier.size(13.dp), tint = Color.White)
                                 Spacer(Modifier.width(4.dp))
-                                Text(text = patient.allergies, fontSize = 11.sp, color = Color.White,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(text = "Alergias: ${patient.allergies}", fontSize = 12.sp, color = Color.White,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -271,7 +262,7 @@ private fun PatientDetailHeader(patient: Patient, onBack: () -> Unit) {
 private fun TabDatosPersonales(patient: Patient) {
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { Text(text = "Informacion del paciente", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = DetailColors.TextPrimary) }
+        item { Titulo("Información del paciente") }
         item { InfoCard(icon = Icons.Outlined.Person, label = "Nombre completo", value = patient.fullName, iconBg = DetailColors.BlueBg, iconTint = DetailColors.PrimaryBlue) }
         item {
             InfoCard(icon = Icons.Outlined.Warning, label = "Alergias conocidas",
@@ -279,36 +270,44 @@ private fun TabDatosPersonales(patient: Patient) {
                 iconBg = if (patient.allergies.isNotBlank()) DetailColors.WarningAmberBg else DetailColors.AccentMintBg,
                 iconTint = if (patient.allergies.isNotBlank()) DetailColors.WarningAmber else DetailColors.AccentMint)
         }
-        item { InfoCard(icon = Icons.Outlined.Notes, label = "Notas clinicas", value = patient.notes.ifBlank { "Sin notas adicionales" }, iconBg = DetailColors.PurpleBg, iconTint = DetailColors.Purple) }
-        item { InfoCard(icon = Icons.Outlined.CalendarToday, label = "Fecha de vinculacion", value = formatDate(patient.linkedAt), iconBg = DetailColors.BlueBg, iconTint = DetailColors.PrimaryBlue) }
+        item { InfoCard(icon = Icons.Outlined.Notes, label = "Observaciones", value = patient.notes.ifBlank { "Sin observaciones" }, iconBg = DetailColors.PurpleBg, iconTint = DetailColors.Purple) }
+        item { InfoCard(icon = Icons.Outlined.CalendarToday, label = "Fecha de vinculación", value = formatDate(patient.linkedAt), iconBg = DetailColors.BlueBg, iconTint = DetailColors.PrimaryBlue) }
         item {
-            InfoCard(icon = Icons.Outlined.Sync, label = "Ultima sincronizacion",
-                value = patient.lastSyncAt?.let { formatDateTime(it) } ?: "Pendiente de primera sincronizacion",
+            InfoCard(icon = Icons.Outlined.Sync, label = "Último contacto con su dispositivo",
+                value = patient.lastSyncAt?.let { formatDateTime(it) } ?: "Todavía sin contacto",
                 iconBg = DetailColors.AccentMintBg, iconTint = DetailColors.AccentMint)
         }
     }
 }
 
 @Composable
+private fun Titulo(texto: String) {
+    Text(text = texto, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = DetailColors.TextPrimary,
+        modifier = Modifier.semantics { heading() })
+}
+
+// ══ MEDICACIÓN: pautas vigentes (se pueden suspender) y suspendidas ══
+@Composable
 private fun TabMedicaciones(
-    medications: List<ActiveMedication>,
-    pautasActivas: List<com.alberto.medp2p_poc.data.model.PautaMedicaV2>,
-    onOpenNuevaPauta: () -> Unit
+    pautasActivas: List<Pauta>,
+    pautasSuspendidas: List<PautaSuspendida>,
+    onOpenNuevaPauta: () -> Unit,
+    onSuspender: (Pauta, String) -> Unit
 ) {
+    var aSuspender by remember { mutableStateOf<Pauta?>(null) }
+
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(text = "Medicacion activa", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = DetailColors.TextPrimary)
-
+                Titulo("Medicación actual")
                 FilledTonalButton(
                     onClick = onOpenNuevaPauta,
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = DetailColors.PrimaryBlue.copy(alpha = 0.1f),
-                        contentColor   = DetailColors.PrimaryBlue
-                    )
+                        contentColor   = DetailColors.PrimaryBlue)
                 ) {
                     Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -317,67 +316,93 @@ private fun TabMedicaciones(
             }
         }
 
-        if (pautasActivas.isNotEmpty()) {
+        if (pautasActivas.isEmpty()) {
             item {
-                Spacer(Modifier.height(4.dp))
-                Text("Medicacion actual (pautas activas)", fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold, color = DetailColors.TextPrimary)
-            }
-            items(pautasActivas) { pauta -> PautaActivaCard(pauta = pauta) }
-            item {
-                HorizontalDivider(color = DetailColors.DividerLight, modifier = Modifier.padding(vertical = 8.dp))
-            }
-        }
-
-        if (medications.isEmpty() && pautasActivas.isEmpty()) {
-            item {
-                EmptyTabState(icon = Icons.Outlined.MedicalServices,
-                    message = "Sin medicacion activa",
-                    hint = "Las pautas medicas asignadas apareceran aqui")
+                EmptyTabState(icon = Icons.Outlined.MedicalServices, message = "Sin medicación activa",
+                    hint = "Las pautas que crees tú u otros cuidadores aparecerán aquí")
             }
         } else {
-            items(medications) { med -> MedicationCard(activeMed = med) }
+            items(pautasActivas, key = { it.id }) { pauta ->
+                PautaActivaCard(pauta = pauta, onSuspender = { aSuspender = pauta })
+            }
         }
+
+        if (pautasSuspendidas.isNotEmpty()) {
+            item {
+                Spacer(Modifier.height(8.dp))
+                Text("Pautas suspendidas", fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                    color = DetailColors.TextSecondary, modifier = Modifier.semantics { heading() })
+            }
+            items(pautasSuspendidas, key = { "s" + it.pauta.id }) { s -> PautaSuspendidaCard(s) }
+        }
+    }
+
+    aSuspender?.let { pauta ->
+        DialogoConMotivo(
+            titulo = "Suspender ${pauta.medicacion}",
+            explicacion = "La pauta dejará de generar dosis pendientes y recordatorios para todos los cuidadores. " +
+                "Las tomas ya registradas se conservan. No se puede deshacer: si hace falta, crea una pauta nueva.",
+            boton = "Suspender pauta",
+            onConfirmar = { motivo -> onSuspender(pauta, motivo); aSuspender = null },
+            onCancelar = { aSuspender = null }
+        )
     }
 }
 
 @Composable
-private fun MedicationCard(activeMed: ActiveMedication) {
-    val med        = activeMed.medication
-    val stockColor = when {
-        med.stockActual <= 0 -> DetailColors.ErrorRed
-        med.stockActual <= 5 -> DetailColors.WarningAmber
-        else                 -> DetailColors.AccentMint
+private fun PautaActivaCard(pauta: Pauta, onSuspender: () -> Unit) {
+    val diasRestantes = ((pauta.fechaFin - System.currentTimeMillis()) / 86_400_000L).coerceAtLeast(0)
+    val urgencyColor  = when {
+        diasRestantes <= 2 -> DetailColors.ErrorRed
+        diasRestantes <= 7 -> DetailColors.WarningAmber
+        else               -> DetailColors.AccentMint
     }
     Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        elevation = CardDefaults.cardElevation(2.dp),
         colors = CardDefaults.cardColors(containerColor = DetailColors.CardWhite)) {
-        Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(DetailColors.BlueBg),
-                contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Medication, contentDescription = null, modifier = Modifier.size(24.dp), tint = DetailColors.PrimaryBlue)
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = med.nombreComercial, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = DetailColors.TextPrimary)
-                Text(text = "${med.principleActivo} - ${med.concentracionMg}mg", fontSize = 12.sp, color = DetailColors.TextSecondary)
-                Spacer(Modifier.height(4.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(13.dp), tint = DetailColors.Purple)
-                    Spacer(Modifier.width(4.dp))
-                    Text(text = activeMed.nextDoseLabel, fontSize = 12.sp, color = DetailColors.Purple, fontWeight = FontWeight.Medium)
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
+                    .background(urgencyColor.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Outlined.Medication, null, Modifier.size(22.dp), tint = urgencyColor)
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(pauta.medicacion, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = DetailColors.TextPrimary)
+                    Text("${pauta.dosis}  ·  Cada ${pauta.intervaloHoras} horas", fontSize = 13.sp, color = DetailColors.TextSecondary)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Hasta el ${formatDate(pauta.fechaFin)}  ·  $diasRestantes días restantes",
+                        fontSize = 12.sp, color = urgencyColor, fontWeight = FontWeight.Medium)
                 }
             }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(text = "${med.stockActual}", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = stockColor)
-                Text(text = "stock", fontSize = 10.sp, color = DetailColors.TextSecondary)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onSuspender, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(Icons.Outlined.PauseCircle, contentDescription = null, modifier = Modifier.size(18.dp),
+                        tint = DetailColors.ErrorRed)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Suspender", color = DetailColors.ErrorRed, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun TabHistorial(history: List<MedicalRecord>, onAddNote: (String) -> Unit) {
+private fun PautaSuspendidaCard(s: PautaSuspendida) {
+    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = DetailColors.SurfaceWhite)) {
+        Column(Modifier.padding(14.dp)) {
+            Text("${s.pauta.medicacion}  ·  ${s.pauta.dosis}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                color = DetailColors.TextSecondary, textDecoration = TextDecoration.LineThrough)
+            Text("Suspendida el ${formatDateTime(s.suspendidaEn)}", fontSize = 12.sp, color = DetailColors.TextSecondary)
+            if (s.motivo.isNotBlank()) Text("Motivo: ${s.motivo}", fontSize = 12.sp, color = DetailColors.TextPrimary)
+        }
+    }
+}
+
+// ══ NOTAS entre el cuidador y el paciente ══
+@Composable
+private fun TabNotas(notas: List<NotaClinica>, onAddNote: (String) -> Unit) {
     var noteInput   by remember { mutableStateOf("") }
     var showAddNote by remember { mutableStateOf(false) }
 
@@ -386,7 +411,7 @@ private fun TabHistorial(history: List<MedicalRecord>, onAddNote: (String) -> Un
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(text = "Historial clinico", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = DetailColors.TextPrimary)
+                Titulo("Notas")
                 FilledTonalButton(onClick = { showAddNote = !showAddNote }, shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = DetailColors.PrimaryBlue.copy(alpha = 0.1f),
@@ -405,8 +430,8 @@ private fun TabHistorial(history: List<MedicalRecord>, onAddNote: (String) -> Un
                     Column(modifier = Modifier.padding(16.dp)) {
                         OutlinedTextField(
                             value = noteInput, onValueChange = { noteInput = it },
-                            label = { Text("Nueva nota clinica") },
-                            placeholder = { Text("Ej: Paciente refiere mejoria...") },
+                            label = { Text("Nueva nota para el paciente") },
+                            placeholder = { Text("Ej: Ha comido bien y no tiene fiebre") },
                             modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
                             minLines = 2, maxLines = 4,
                             colors = OutlinedTextFieldDefaults.colors(
@@ -423,7 +448,7 @@ private fun TabHistorial(history: List<MedicalRecord>, onAddNote: (String) -> Un
                             Button(onClick = { onAddNote(noteInput); noteInput = ""; showAddNote = false },
                                 enabled = noteInput.isNotBlank(), shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = DetailColors.PrimaryBlue)) {
-                                Text("Guardar nota", fontWeight = FontWeight.Bold)
+                                Text("Enviar nota", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -431,20 +456,19 @@ private fun TabHistorial(history: List<MedicalRecord>, onAddNote: (String) -> Un
             }
         }
 
-        if (history.isEmpty()) {
-            item { EmptyTabState(icon = Icons.Outlined.Description, message = "Sin registros clinicos", hint = "Las notas y sincronizaciones apareceran aqui") }
+        if (notas.isEmpty()) {
+            item { EmptyTabState(icon = Icons.Outlined.Description, message = "Sin notas",
+                hint = "Las notas que intercambies con el paciente aparecerán aquí") }
         } else {
-            items(history.reversed()) { record -> HistoryNoteCard(record = record) }
+            items(notas.reversed(), key = { it.id }) { nota -> NotaCard(nota) }
         }
     }
 }
 
 @Composable
-private fun HistoryNoteCard(record: MedicalRecord) {
-    val isMine      = record.isMine
-    val accentColor = if (isMine) DetailColors.PrimaryBlue else DetailColors.AccentMint
-    val authorLabel = if (isMine) "Tu" else record.senderAlias.ifBlank { "Paciente" }
-
+private fun NotaCard(nota: NotaClinica) {
+    val accentColor = if (nota.esMia) DetailColors.PrimaryBlue else DetailColors.AccentMint
+    val autor = if (nota.esMia) "Tú" else nota.autorNombre.ifBlank { "Paciente" }
     Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         colors = CardDefaults.cardColors(containerColor = DetailColors.CardWhite)) {
@@ -454,28 +478,29 @@ private fun HistoryNoteCard(record: MedicalRecord) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(accentColor))
                     Spacer(Modifier.width(8.dp))
-                    Text(text = authorLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = accentColor)
+                    Text(text = autor, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = accentColor)
                 }
-                Text(text = formatDateTime(record.timestamp), fontSize = 11.sp, color = DetailColors.TextSecondary)
+                Text(text = formatDateTime(nota.timestamp), fontSize = 12.sp, color = DetailColors.TextSecondary)
             }
             Spacer(Modifier.height(8.dp))
-            Text(text = record.text, fontSize = 14.sp, color = DetailColors.TextPrimary, lineHeight = 20.sp)
+            Text(text = nota.texto, fontSize = 14.sp, color = DetailColors.TextPrimary, lineHeight = 20.sp)
         }
     }
 }
 
 // ══ HISTORIAL DE TOMAS (RF-08) ══
 // Todas las dosis registradas por cualquier cuidador, la más reciente arriba.
-// Si dos cuidadores registraron la misma dosis sin conexión, al sincronizar se
-// conservan ambos registros (append-only) y aquí se avisa de la posible duplicidad.
+// Si dos cuidadores registraron la misma dosis sin conexión, se conservan ambos
+// registros (append-only) y aquí se avisa. Quien registró una toma por error
+// puede anularla: la toma sigue en el historial, tachada, con el motivo.
 @Composable
-private fun TabTomas(tomas: List<TomaHistorial>) {
+private fun TabTomas(tomas: List<TomaHistorial>, ownerPeerId: String, onAnular: (TomaHistorial, String) -> Unit) {
     val duplicadas = tomas.count { it.posibleDuplicado }
+    var aAnular by remember { mutableStateOf<TomaHistorial?>(null) }
+
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            Text(text = "Historial de tomas", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = DetailColors.TextPrimary)
-        }
+        item { Titulo("Historial de tomas") }
         if (duplicadas > 0) {
             item {
                 Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
@@ -485,7 +510,8 @@ private fun TabTomas(tomas: List<TomaHistorial>) {
                         Spacer(Modifier.width(12.dp))
                         Text(
                             "$duplicadas tomas marcadas como posible dosis duplicada: corresponden a la misma " +
-                                "dosis prevista de su pauta. Comprueba con los demás cuidadores qué se administró.",
+                                "dosis prevista de su pauta. Comprueba con los demás cuidadores qué se administró " +
+                                "y, si una se registró por error, que su autor la anule.",
                             fontSize = 13.sp, color = DetailColors.TextPrimary, lineHeight = 18.sp
                         )
                     }
@@ -493,37 +519,61 @@ private fun TabTomas(tomas: List<TomaHistorial>) {
             }
         }
         if (tomas.isEmpty()) {
-            item { EmptyTabState(icon = Icons.Outlined.History, message = "Sin tomas registradas", hint = "Las dosis suministradas por cualquier cuidador apareceran aqui") }
+            item { EmptyTabState(icon = Icons.Outlined.History, message = "Sin tomas registradas",
+                hint = "Las dosis administradas por cualquier cuidador aparecerán aquí") }
         } else {
-            items(tomas, key = { it.id }) { toma -> TomaCard(toma = toma) }
+            items(tomas, key = { it.id }) { toma ->
+                TomaCard(toma = toma, puedoAnular = toma.autorPeerId == ownerPeerId && !toma.anulada,
+                    onAnular = { aAnular = toma })
+            }
         }
+    }
+
+    aAnular?.let { toma ->
+        DialogoConMotivo(
+            titulo = "Anular toma",
+            explicacion = "La toma de ${toma.medicacion} del ${formatDateTime(toma.timestamp)} quedará marcada " +
+                "como anulada para todos los cuidadores y la dosis volverá a figurar como pendiente. " +
+                "El registro no se borra.",
+            boton = "Anular toma",
+            onConfirmar = { motivo -> onAnular(toma, motivo); aAnular = null },
+            onCancelar = { aAnular = null }
+        )
     }
 }
 
 @Composable
-private fun TomaCard(toma: TomaHistorial) {
-    val accent = if (toma.posibleDuplicado) DetailColors.WarningAmber else DetailColors.AccentMint
+private fun TomaCard(toma: TomaHistorial, puedoAnular: Boolean, onAnular: () -> Unit) {
+    val accent = when {
+        toma.anulada -> DetailColors.TextSecondary
+        toma.posibleDuplicado -> DetailColors.WarningAmber
+        else -> DetailColors.AccentMint
+    }
     Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (toma.posibleDuplicado) DetailColors.WarningAmberBg else DetailColors.CardWhite)) {
+        colors = CardDefaults.cardColors(containerColor = when {
+            toma.anulada -> DetailColors.SurfaceWhite
+            toma.posibleDuplicado -> DetailColors.WarningAmberBg
+            else -> DetailColors.CardWhite
+        })) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("${toma.medicacion}  ·  ${toma.dosis}", fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
-                    color = DetailColors.TextPrimary, modifier = Modifier.weight(1f),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(formatDateTime(toma.timestamp), fontSize = 11.sp, color = DetailColors.TextSecondary)
+                    color = if (toma.anulada) DetailColors.TextSecondary else DetailColors.TextPrimary,
+                    textDecoration = if (toma.anulada) TextDecoration.LineThrough else null,
+                    modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(formatDateTime(toma.timestamp), fontSize = 12.sp, color = DetailColors.TextSecondary)
             }
             if (toma.dosisProgramada > 0) {
-                Text("Dosis prevista: ${formatDateTime(toma.dosisProgramada)}", fontSize = 11.sp,
+                Text("Dosis prevista: ${formatDateTime(toma.dosisProgramada)}", fontSize = 12.sp,
                     color = DetailColors.TextSecondary)
             }
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(accent))
                 Spacer(Modifier.width(8.dp))
-                Text("Administrada por ${toma.administradoPorNombre}", fontSize = 12.sp,
+                Text("Administrada por ${toma.autorNombre}", fontSize = 12.sp,
                     fontWeight = FontWeight.Medium, color = DetailColors.TextSecondary)
                 if (toma.firmada) {
                     Spacer(Modifier.width(6.dp))
@@ -540,13 +590,56 @@ private fun TomaCard(toma: TomaHistorial) {
                 Spacer(Modifier.height(6.dp))
                 detalles.forEach { Text(it, fontSize = 12.sp, color = DetailColors.TextPrimary) }
             }
-            if (toma.posibleDuplicado) {
-                Spacer(Modifier.height(6.dp))
-                Text("⚠ Posible dosis duplicada", fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                    color = DetailColors.WarningAmber)
+            when {
+                toma.anulada -> {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Anulada por su autor" + if (toma.motivoAnulacion.isNotBlank()) ": ${toma.motivoAnulacion}" else "",
+                        fontSize = 12.sp, fontWeight = FontWeight.Bold, color = DetailColors.TextSecondary)
+                }
+                toma.posibleDuplicado -> {
+                    Spacer(Modifier.height(6.dp))
+                    Text("⚠ Posible dosis duplicada", fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        color = DetailColors.WarningAmber)
+                }
+            }
+            if (puedoAnular) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = onAnular, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Icon(Icons.Outlined.Undo, contentDescription = null, modifier = Modifier.size(18.dp),
+                            tint = DetailColors.ErrorRed)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Anular", color = DetailColors.ErrorRed, fontWeight = FontWeight.SemiBold)
+                    }
+                }
             }
         }
     }
+}
+
+/** Confirmación de una acción irreversible con un motivo opcional (suspender o anular). */
+@Composable
+private fun DialogoConMotivo(
+    titulo: String, explicacion: String, boton: String,
+    onConfirmar: (String) -> Unit, onCancelar: () -> Unit
+) {
+    var motivo by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onCancelar,
+        title = { Text(titulo, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(explicacion, fontSize = 14.sp, color = DetailColors.TextPrimary)
+                OutlinedTextField(value = motivo, onValueChange = { if (it.length <= 200) motivo = it },
+                    label = { Text("Motivo (opcional)") }, singleLine = false, maxLines = 3,
+                    modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirmar(motivo) },
+                colors = ButtonDefaults.buttonColors(containerColor = DetailColors.ErrorRed)) { Text(boton) }
+        },
+        dismissButton = { TextButton(onClick = onCancelar) { Text("Cancelar") } }
+    )
 }
 
 private data class TabInfo(val title: String, val icon: ImageVector)
@@ -563,7 +656,7 @@ private fun InfoCard(icon: ImageVector, label: String, value: String, iconBg: Co
             }
             Spacer(Modifier.width(14.dp))
             Column {
-                Text(text = label, fontSize = 11.sp, color = DetailColors.TextSecondary, fontWeight = FontWeight.Medium)
+                Text(text = label, fontSize = 12.sp, color = DetailColors.TextSecondary, fontWeight = FontWeight.Medium)
                 Text(text = value, fontSize = 15.sp, color = DetailColors.TextPrimary, fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(top = 2.dp))
             }
@@ -576,10 +669,11 @@ private fun EmptyTabState(icon: ImageVector, message: String, hint: String) {
     Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = DetailColors.CardWhite)) {
         Column(modifier = Modifier.fillMaxWidth().padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(40.dp), tint = DetailColors.DividerLight)
+            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(40.dp),
+                tint = DetailColors.TextSecondary.copy(alpha = 0.5f))
             Spacer(Modifier.height(12.dp))
             Text(text = message, fontSize = 15.sp, fontWeight = FontWeight.Medium, color = DetailColors.TextSecondary)
-            Text(text = hint, fontSize = 12.sp, color = DetailColors.TextSecondary.copy(alpha = 0.7f),
+            Text(text = hint, fontSize = 13.sp, color = DetailColors.TextSecondary,
                 textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
         }
     }
@@ -599,42 +693,10 @@ private fun ErrorState(message: String, onBack: () -> Unit) {
     }
 }
 
-@Composable
-private fun PautaActivaCard(pauta: com.alberto.medp2p_poc.data.model.PautaMedicaV2) {
-    val diasRestantes = ((pauta.fechaFin - System.currentTimeMillis()) / 86_400_000L).coerceAtLeast(0)
-    val urgencyColor  = when {
-        diasRestantes <= 2  -> DetailColors.ErrorRed
-        diasRestantes <= 7  -> DetailColors.WarningAmber
-        else                -> DetailColors.AccentMint
-    }
-    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
-        elevation = CardDefaults.cardElevation(2.dp),
-        colors = CardDefaults.cardColors(containerColor = DetailColors.CardWhite)) {
-        Row(modifier = Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(modifier = Modifier.size(44.dp).clip(RoundedCornerShape(12.dp))
-                .background(urgencyColor.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Medication, null, Modifier.size(22.dp), tint = urgencyColor)
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(pauta.medicacion, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = DetailColors.TextPrimary)
-                Text("${pauta.dosis}  ·  Cada ${pauta.intervaloHoras} horas", fontSize = 12.sp, color = DetailColors.TextSecondary)
-                Spacer(Modifier.height(4.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.CalendarToday, null, Modifier.size(12.dp), tint = urgencyColor)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Hasta el ${formatDate(pauta.fechaFin)}  ·  $diasRestantes días restantes",
-                        fontSize = 11.sp, color = urgencyColor, fontWeight = FontWeight.Medium)
-                }
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NuevaPautaPacienteBottomSheet(
-    viewModel: DashboardViewModel, // <-- AÑADIDO
+    viewModel: DashboardViewModel,
     patientName: String,
     onDismiss: () -> Unit,
     onConfirm: (medicacion: String, dosis: String, intervalo: Int, fechaInicio: Long, fechaFin: Long) -> Unit
@@ -678,15 +740,15 @@ private fun NuevaPautaPacienteBottomSheet(
                 .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text("Nueva Pauta Médica", fontSize = 20.sp,
+            Text("Nueva pauta", fontSize = 20.sp,
                 fontWeight = FontWeight.Bold, color = DetailColors.TextPrimary)
-            Text("Asignando pauta para: $patientName", fontSize = 12.sp, color = DetailColors.PrimaryBlue, fontWeight = FontWeight.SemiBold)
+            Text("Para: $patientName", fontSize = 13.sp, color = DetailColors.PrimaryBlue, fontWeight = FontWeight.SemiBold)
 
             // ── CAMPO DE MEDICACIÓN CON ESCÁNER ──
             OutlinedTextField(
                 value = medicacion,
                 onValueChange = { medicacion = it },
-                label = { Text("Medicacion") },
+                label = { Text("Medicamento") },
                 placeholder = { Text("Ej: Ibuprofeno o escanear caja") },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
@@ -751,7 +813,7 @@ private fun NuevaPautaPacienteBottomSheet(
             OutlinedTextField(
                 value = duracionDiasText,
                 onValueChange = { if (it.all(Char::isDigit) && it.length <= 3) duracionDiasText = it },
-                label = { Text("Duracion del tratamiento (dias)") },
+                label = { Text("Duración del tratamiento (días)") },
                 placeholder = { Text("Ej: 7, 14, 30") },
                 singleLine = true,
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
@@ -772,7 +834,7 @@ private fun NuevaPautaPacienteBottomSheet(
                         val fechaInicio = System.currentTimeMillis()
                         val fechaFin    = fechaInicio + (duracionDias * 86_400_000L)
                         onConfirm(medicacion, dosis, intervalo, fechaInicio, fechaFin)
-                        Toast.makeText(context, "Pauta creada correctamente", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "Pauta creada. Se enviará al paciente en cuanto haya conexión.", Toast.LENGTH_SHORT).show()
                     } else {
                         Toast.makeText(context, "Falta rellenar algún campo obligatorio", Toast.LENGTH_SHORT).show()
                     }
@@ -784,7 +846,7 @@ private fun NuevaPautaPacienteBottomSheet(
             ) {
                 Icon(Icons.Outlined.MedicalServices, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("Crear Pauta", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Crear pauta", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
         }
     }

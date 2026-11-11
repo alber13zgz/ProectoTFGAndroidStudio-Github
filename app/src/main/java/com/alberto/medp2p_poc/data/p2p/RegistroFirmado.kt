@@ -4,19 +4,19 @@ import io.libp2p.core.crypto.PrivKey
 import kotlinx.serialization.Serializable
 
 // ══════════════════════════════════════════════════════════════════════
-// Registro clínico (pauta o suministro) FIRMADO POR SU AUTOR.
+// Registro clínico (pauta, toma o evento) FIRMADO POR SU AUTOR.
 //
 // La firma del sobre solo autentica a quien lo envía en ese salto. Cuando el
-// dispositivo del paciente reenvía una pauta o un suministro a los demás
+// dispositivo del paciente reenvía una pauta, una toma o un evento a los demás
 // cuidadores, el sobre lo firma el paciente; esta segunda firma, que viaja
 // dentro y se guarda junto al registro, permite a cualquier cuidador
 // comprobar QUIÉN lo creó realmente, aunque nunca haya hablado con él.
 // ══════════════════════════════════════════════════════════════════════
 @Serializable
 data class RegistroFirmado(
-    val tipo: String,         // SEND_PAUTA | SUMINISTRO_PAUTA
-    val autorPeerId: String,  // cuidador que creó la pauta / administró la dosis
-    val contenido: String,    // JSON exacto del PautaPayload / SuministroPayload firmado
+    val tipo: String,         // NUEVA_PAUTA | REGISTRO_TOMA | SUSPENDER_PAUTA | ANULAR_TOMA
+    val autorPeerId: String,  // cuidador que creó el registro
+    val contenido: String,    // JSON exacto del contenido firmado (PautaPayload, TomaPayload o EventoPayload)
     val firma: String         // Ed25519 del autor sobre tipo + autor + contenido
 ) {
     fun verificar(): Boolean =

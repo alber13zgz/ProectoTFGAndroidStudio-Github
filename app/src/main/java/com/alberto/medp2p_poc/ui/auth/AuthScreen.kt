@@ -45,9 +45,9 @@ private object ClinicalColors {
     val SurfaceWhite = Color(0xFFF8FAFE)
     val CardWhite = Color(0xFFFFFFFF)
     val TextPrimary = Color(0xFF1A1C2B)
-    val TextSecondary = Color(0xFF6B7280)
+    val TextSecondary = Color(0xFF5F6673)
     val TextOnPrimary = Color(0xFFFFFFFF)
-    val ErrorRed = Color(0xFFDC3545)
+    val ErrorRed = Color(0xFFC62828)
     val DividerLight = Color(0xFFE8EDF2)
 }
 
@@ -133,10 +133,11 @@ fun AuthScreen(viewModel: AuthViewModel) {
                 ) { state ->
                     when (state) {
                         is AuthUiState.CheckingLocalProfile -> {
-                            LoadingCard(message = "Comprobando dispositivo...")
+                            LoadingCard(message = "Comprobando el dispositivo…")
                         }
                         is AuthUiState.ShowRegistration -> {
                             RegistrationCard(
+                                versionAnteriorBorrada = state.versionAnteriorBorrada,
                                 onRegister = { name, password, role ->
                                     viewModel.register(name, password, role)
                                 }
@@ -149,7 +150,7 @@ fun AuthScreen(viewModel: AuthViewModel) {
                                     viewModel.login(password)
                                 },
                                 onResetProfile = {
-                                    viewModel.resetProfile()
+                                    viewModel.borrarCuentaLocal()
                                 }
                             )
                         }
@@ -164,7 +165,7 @@ fun AuthScreen(viewModel: AuthViewModel) {
                                 is AuthUiState.ShowLogin -> LoginCard(
                                     displayName = prev.displayName,
                                     onLogin = { password -> viewModel.login(password) },
-                                    onResetProfile = { viewModel.resetProfile() }
+                                    onResetProfile = { viewModel.borrarCuentaLocal() }
                                 )
                                 is AuthUiState.ShowRegistration -> RegistrationCard(
                                     onRegister = { name, password, role -> viewModel.register(name, password, role) }
@@ -172,7 +173,7 @@ fun AuthScreen(viewModel: AuthViewModel) {
                                 else -> LoginCard(
                                     displayName = "",
                                     onLogin = { password -> viewModel.login(password) },
-                                    onResetProfile = { viewModel.resetProfile() }
+                                    onResetProfile = { viewModel.borrarCuentaLocal() }
                                 )
                             }
                         }
@@ -186,7 +187,7 @@ fun AuthScreen(viewModel: AuthViewModel) {
 }
 
 // ══════════════════════════════════════════════════════════════
-// ══ CABECERA CON LOGO MEDICO ════════════════════════════════
+// ══ CABECERA CON EL LOGO ═════════════════════════════════════
 // ══════════════════════════════════════════════════════════════
 
 @Composable
@@ -228,12 +229,13 @@ private fun AuthHeader() {
 
 @Composable
 private fun RegistrationCard(
+    versionAnteriorBorrada: Boolean = false,
     onRegister: (name: String, password: String, role: UserRole) -> Unit
 ) {
     var name by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
-    var selectedRole by remember { mutableStateOf(UserRole.PROFESSIONAL) }
+    var selectedRole by remember { mutableStateOf(UserRole.CUIDADOR) }
     val focusManager = LocalFocusManager.current
 
     Card(
@@ -256,15 +258,17 @@ private fun RegistrationCard(
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = "Crear Cuenta",
+                text = "Crear cuenta",
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 color = ClinicalColors.TextPrimary
             )
             Text(
-                text = "",
+                text = if (versionAnteriorBorrada)
+                    "Se han eliminado los datos de una versión anterior de la app, incompatible con la protección actual. Crea tu cuenta de nuevo."
+                else "Tus datos se guardan cifrados solo en este dispositivo.",
                 fontSize = 13.sp,
-                color = ClinicalColors.TextSecondary,
+                color = if (versionAnteriorBorrada) ClinicalColors.ErrorRed else ClinicalColors.TextSecondary,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(top = 4.dp)
             )
@@ -275,7 +279,7 @@ private fun RegistrationCard(
                 value = name,
                 onValueChange = { name = it },
                 label = { Text("Nombre completo") },
-                placeholder = { Text("Ej: Dra. Natalia Rodriguez") },
+                placeholder = { Text("Ej: Natalia Rodríguez") },
                 leadingIcon = {
                     Icon(Icons.Outlined.Person, null, tint = ClinicalColors.PrimaryBlue)
                 },
@@ -294,8 +298,8 @@ private fun RegistrationCard(
             OutlinedTextField(
                 value = password,
                 onValueChange = { password = it },
-                label = { Text("Contrasena de seguridad") },
-                placeholder = { Text("Minimo 6 caracteres") },
+                label = { Text("Contraseña") },
+                placeholder = { Text("Mínimo 8 caracteres") },
                 leadingIcon = {
                     Icon(Icons.Outlined.Lock, null, tint = ClinicalColors.PrimaryBlue)
                 },
@@ -304,7 +308,7 @@ private fun RegistrationCard(
                         Icon(
                             imageVector = if (passwordVisible) Icons.Filled.VisibilityOff
                             else Icons.Filled.Visibility,
-                            contentDescription = null,
+                            contentDescription = if (passwordVisible) "Ocultar contraseña" else "Mostrar contraseña",
                             tint = ClinicalColors.TextSecondary
                         )
                     }
@@ -332,7 +336,7 @@ private fun RegistrationCard(
             Spacer(modifier = Modifier.height(24.dp))
 
             Text(
-                text = "¿Cual es tu perfil?",
+                text = "¿Cuál es tu perfil?",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = ClinicalColors.TextPrimary,
@@ -348,17 +352,17 @@ private fun RegistrationCard(
                 RoleCard(
                     icon = Icons.Outlined.MedicalServices,
                     label = "Cuidador",
-                    subtitle = "Sanitario",
-                    isSelected = selectedRole == UserRole.PROFESSIONAL,
-                    onClick = { selectedRole = UserRole.PROFESSIONAL },
+                    subtitle = "Administro la medicación",
+                    isSelected = selectedRole == UserRole.CUIDADOR,
+                    onClick = { selectedRole = UserRole.CUIDADOR },
                     modifier = Modifier.weight(1f)
                 )
                 RoleCard(
                     icon = Icons.Outlined.Person,
                     label = "Paciente",
-                    subtitle = "Particular",
-                    isSelected = selectedRole == UserRole.PATIENT,
-                    onClick = { selectedRole = UserRole.PATIENT },
+                    subtitle = "Recibo la medicación",
+                    isSelected = selectedRole == UserRole.PACIENTE,
+                    onClick = { selectedRole = UserRole.PACIENTE },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -370,7 +374,7 @@ private fun RegistrationCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp),
-                enabled = name.isNotBlank() && password.length >= 6,
+                enabled = name.isNotBlank() && password.length >= 8,
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ClinicalColors.PrimaryBlue,
@@ -382,7 +386,7 @@ private fun RegistrationCard(
             ) {
                 Icon(Icons.Outlined.Shield, null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
-                Text("Crear Cuenta", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Crear cuenta", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
         }
     }
@@ -469,7 +473,7 @@ private fun LoginCard(
                         Icon(
                             imageVector = if (passwordVisible) Icons.Filled.VisibilityOff
                             else Icons.Filled.Visibility,
-                            contentDescription = null,
+                            contentDescription = if (passwordVisible) "Ocultar contraseña" else "Mostrar contraseña",
                             tint = ClinicalColors.TextSecondary
                         )
                     }
@@ -511,7 +515,7 @@ private fun LoginCard(
             ) {
                 Icon(Icons.Outlined.Lock, null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
-                Text("Acceso con Contraseña", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Entrar", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
 
             // ── Texto de confianza ──
@@ -528,7 +532,7 @@ private fun LoginCard(
                 )
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = "Tus datos estan cifrados en este dispositivo",
+                    text = "Tus datos están cifrados en este dispositivo",
                     fontSize = 11.sp,
                     color = ClinicalColors.TextSecondary
                 )
@@ -553,7 +557,7 @@ private fun LoginCard(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "Iniciar sesion con otra cuenta",
+                    text = "Borrar esta cuenta y crear otra",
                     fontSize = 14.sp,
                     color = ClinicalColors.TextSecondary
                 )
@@ -574,13 +578,13 @@ private fun LoginCard(
             },
             title = {
                 Text(
-                    text = "Cambiar de cuenta",
+                    text = "Borrar la cuenta de este dispositivo",
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
                 Text(
-                    text = "Se eliminara el perfil actual de este dispositivo y las claves de seguridad asociadas. Los datos clinicos locales se conservan. Esta accion no se puede deshacer.",
+                    text = "Se borrarán de este dispositivo tu perfil, tus claves de seguridad y todos los datos de pautas y tomas. Tus vínculos tendrán que volver a vincularse con la cuenta nueva. Esta acción no se puede deshacer.",
                     fontSize = 14.sp,
                     color = ClinicalColors.TextSecondary
                 )
@@ -793,10 +797,11 @@ private fun RoleCard(
 private fun PasswordStrengthIndicator(password: String) {
     val strength = calculatePasswordStrength(password)
     val (label, color) = when (strength) {
-        0 -> "Muy debil" to ClinicalColors.ErrorRed
-        1 -> "Debil" to Color(0xFFFF9800)
-        2 -> "Aceptable" to Color(0xFFFFC107)
-        else -> "Fuerte" to ClinicalColors.AccentMint
+        // Colores oscuros: contraste mínimo 4,5:1 sobre blanco (WCAG 2.1 AA)
+        0 -> "Muy débil" to ClinicalColors.ErrorRed
+        1 -> "Débil" to Color(0xFFB45309)
+        2 -> "Aceptable" to Color(0xFF8A6100)
+        else -> "Fuerte" to Color(0xFF00796B)
     }
 
     Column(modifier = Modifier.fillMaxWidth()) {
@@ -827,9 +832,9 @@ private fun PasswordStrengthIndicator(password: String) {
 }
 
 private fun calculatePasswordStrength(password: String): Int {
-    if (password.length < 6) return 0
+    if (password.length < 8) return 0
     var score = 1
-    if (password.length >= 8 && password.any { it.isUpperCase() }) score++
+    if (password.length >= 12 || password.any { it.isUpperCase() }) score++
     if (password.any { it.isDigit() } && password.any { !it.isLetterOrDigit() }) score++
     return score
 }

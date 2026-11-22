@@ -102,6 +102,7 @@ fun PantallaDetallePaciente(
                 pautasSuspendidas  = state.pautasSuspendidas,
                 notas              = state.notas,
                 tomas              = state.tomas,
+                omitidas           = state.omitidas,
                 onBack             = onBack,
                 onAddNote          = { nota -> dashboardViewModel.enviarNota(peerId, peerId, nota) },
                 onAddPauta = { medicacion, dosis, intervalo, fechaInicio, fechaFin ->
@@ -126,6 +127,7 @@ private fun PatientDetailContent(
     pautasSuspendidas: List<PautaSuspendida>,
     notas: List<NotaClinica>,
     tomas: List<TomaHistorial>,
+    omitidas: List<com.alberto.medp2p_poc.data.model.AlertaDosis>,
     onBack: () -> Unit,
     onAddNote: (String) -> Unit,
     onAddPauta: (medicacion: String, dosis: String, intervalo: Int, fechaInicio: Long, fechaFin: Long) -> Unit,
@@ -190,7 +192,7 @@ private fun PatientDetailContent(
                     onOpenNuevaPauta  = { showNuevaPautaSheet = true },
                     onSuspender       = onSuspenderPauta
                 )
-                2 -> TabTomas(tomas = tomas, ownerPeerId = ownerPeerId, onAnular = onAnularToma)
+                2 -> TabTomas(tomas = tomas, omitidas = omitidas, ownerPeerId = ownerPeerId, onAnular = onAnularToma)
                 3 -> TabNotas(notas = notas, onAddNote = onAddNote)
             }
         }
@@ -494,13 +496,33 @@ private fun NotaCard(nota: NotaClinica) {
 // registros (append-only) y aquí se avisa. Quien registró una toma por error
 // puede anularla: la toma sigue en el historial, tachada, con el motivo.
 @Composable
-private fun TabTomas(tomas: List<TomaHistorial>, ownerPeerId: String, onAnular: (TomaHistorial, String) -> Unit) {
+private fun TabTomas(tomas: List<TomaHistorial>, omitidas: List<com.alberto.medp2p_poc.data.model.AlertaDosis>,
+                     ownerPeerId: String, onAnular: (TomaHistorial, String) -> Unit) {
     val duplicadas = tomas.count { it.posibleDuplicado }
     var aAnular by remember { mutableStateOf<TomaHistorial?>(null) }
 
     LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { Titulo("Historial de tomas") }
+        // Dosis que nadie registró: quedan a la vista en vez de desaparecer al llegar la siguiente
+        if (omitidas.isNotEmpty()) {
+            item {
+                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFEBEE))) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text("${omitidas.size} dosis sin registrar en los últimos 7 días",
+                            fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color(0xFFB71C1C))
+                        Spacer(Modifier.height(6.dp))
+                        omitidas.take(10).forEach { o ->
+                            Text("• ${o.pauta.medicacion} ${o.pauta.dosis} — prevista el ${formatDateTime(o.dosisProgramada)}",
+                                fontSize = 13.sp, color = DetailColors.TextPrimary)
+                        }
+                        if (omitidas.size > 10) Text("… y ${omitidas.size - 10} más", fontSize = 13.sp,
+                            color = DetailColors.TextSecondary)
+                    }
+                }
+            }
+        }
         if (duplicadas > 0) {
             item {
                 Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),

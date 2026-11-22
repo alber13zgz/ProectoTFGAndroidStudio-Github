@@ -141,4 +141,48 @@ class AutorizacionTest {
         val deExtrano = EncryptionKeyBundle.crear(extrano.priv, extrano.peer, 2, "cGs", 0L)
         assertNotNull(Autorizacion.actualizarClave(extrano.peer, deExtrano, enPaciente()))
     }
+
+    // Reconciliación: el inventario siempre es del paciente de esa relación y solo entre vinculados
+    @Test
+    fun inventario_soloDelPacienteDeLaRelacion() {
+        // soy el paciente: un cuidador mío me envía el inventario de mis registros
+        assertNull(Autorizacion.inventario(paciente.peer, cuidadorA.peer,
+            InventarioPayload(paciente.peer, 0L, emptyList()), enPaciente()))
+        assertNotNull(Autorizacion.inventario(paciente.peer, cuidadorA.peer,
+            InventarioPayload(extrano.peer, 0L, emptyList()), enPaciente()))
+        // soy un cuidador: mi paciente me envía su inventario
+        assertNull(Autorizacion.inventario(cuidadorB.peer, paciente.peer,
+            InventarioPayload(paciente.peer, 0L, emptyList()), enCuidadorB))
+        assertNotNull(Autorizacion.inventario(cuidadorB.peer, paciente.peer,
+            InventarioPayload(extrano.peer, 0L, emptyList()), enCuidadorB))
+        // un desconocido no puede pedir nada
+        assertNotNull(Autorizacion.inventario(paciente.peer, extrano.peer,
+            InventarioPayload(paciente.peer, 0L, emptyList()), enPaciente()))
+    }
+
+    // Confirmación de la vinculación: solo responde el paciente al que se le pidió
+    @Test
+    fun respuestaVinculacion_soloElPacienteSolicitado() {
+        assertNull(Autorizacion.respuestaVinculacion(paciente.peer,
+            RespuestaVinculacionPayload(paciente.peer, true), enCuidadorB))
+        assertNotNull(Autorizacion.respuestaVinculacion(extrano.peer,
+            RespuestaVinculacionPayload(paciente.peer, true), enCuidadorB))
+        assertNotNull(Autorizacion.respuestaVinculacion(extrano.peer,
+            RespuestaVinculacionPayload(extrano.peer, true), enCuidadorB))
+    }
+
+    // Alergias: solo el propio paciente publica su perfil, y solo a un cuidador suyo
+    @Test
+    fun perfilPaciente_soloElPropioPaciente() {
+        assertNull(Autorizacion.perfilPaciente(paciente.peer,
+            PerfilPacientePayload(paciente.peer, "Penicilina", 0L), enCuidadorB))
+        // otro dispositivo no puede cambiar las alergias del paciente
+        assertNotNull(Autorizacion.perfilPaciente(extrano.peer,
+            PerfilPacientePayload(paciente.peer, "", 0L), enCuidadorB))
+        // ni el paciente las de otro, ni un paciente que no es mío
+        assertNotNull(Autorizacion.perfilPaciente(paciente.peer,
+            PerfilPacientePayload(extrano.peer, "", 0L), enCuidadorB))
+        assertNotNull(Autorizacion.perfilPaciente(extrano.peer,
+            PerfilPacientePayload(extrano.peer, "", 0L), enCuidadorB))
+    }
 }

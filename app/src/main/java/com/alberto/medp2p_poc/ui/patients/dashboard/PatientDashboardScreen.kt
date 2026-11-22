@@ -73,6 +73,29 @@ fun PatientDashboardScreen(
     var alergias by remember { mutableStateOf("") }
     LaunchedEffect(cambios) { alergias = dashboardViewModel.getOwnAllergies() }
 
+    // Consentimiento explícito: cada solicitud de vinculación se acepta o rechaza aquí
+    val solicitudes by dashboardViewModel.solicitudesVinculacion.collectAsStateWithLifecycle()
+    solicitudes.firstOrNull()?.let { s ->
+        LaunchedEffect(s.cuidadorPeerId) { showQrDialog = false }
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("Solicitud de vinculación", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("${s.nombre} quiere vincularse como tu cuidador. Si aceptas, podrá ver tu medicación, " +
+                    "tus alergias y tu historial de tomas, y registrar pautas y tomas. Acéptalo solo si es " +
+                    "la persona que tienes delante.", fontSize = 14.sp, color = PatDashColors.TextPrimary)
+            },
+            confirmButton = {
+                Button(onClick = { dashboardViewModel.responderVinculacion(s.cuidadorPeerId, true) }) { Text("Aceptar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { dashboardViewModel.responderVinculacion(s.cuidadorPeerId, false) }) {
+                    Text("Rechazar", color = PatDashColors.ErrorRed)
+                }
+            }
+        )
+    }
+
     Column(
         modifier = Modifier.fillMaxSize().background(PatDashColors.SurfaceWhite)
             .verticalScroll(rememberScrollState())
@@ -87,6 +110,7 @@ fun PatientDashboardScreen(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp).offset(y = (-20).dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            com.alberto.medp2p_poc.ui.comun.AvisoHoraAutomatica()
             Button(
                 onClick   = { showQrDialog = true },
                 modifier  = Modifier.fillMaxWidth().height(56.dp),
@@ -143,9 +167,12 @@ fun PatientDashboardScreen(
                                 Text("Vinculado el ${formatoFecha(cuidador.vinculadoEn)}",
                                     fontSize = 12.sp, color = PatDashColors.TextSecondary)
                             }
-                            IconButton(onClick = { aDesvincular = cuidador }, modifier = Modifier.size(48.dp)) {
-                                Icon(Icons.Outlined.PersonRemove, contentDescription = "Desvincular a ${cuidador.nombre}",
-                                    tint = PatDashColors.ErrorRed)
+                            // Icono con texto: en el test SUS el icono solo no se encontraba
+                            TextButton(onClick = { aDesvincular = cuidador }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Icon(Icons.Outlined.PersonRemove, contentDescription = null,
+                                    modifier = Modifier.size(18.dp), tint = PatDashColors.ErrorRed)
+                                Spacer(Modifier.width(4.dp))
+                                Text("Desvincular", fontSize = 13.sp, color = PatDashColors.ErrorRed)
                             }
                         }
                         HorizontalDivider(color = PatDashColors.DividerLight, thickness = 0.5.dp,

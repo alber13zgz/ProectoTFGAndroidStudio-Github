@@ -18,6 +18,7 @@ import com.alberto.medp2p_poc.data.model.TipoEvento
 import com.alberto.medp2p_poc.data.model.UserRole
 import com.alberto.medp2p_poc.data.model.UserSession
 import com.alberto.medp2p_poc.data.p2p.P2PMessagingService
+import com.alberto.medp2p_poc.notificaciones.ServicioSincronizacion
 import com.alberto.medp2p_poc.data.p2p.PairingCode
 import com.alberto.medp2p_poc.data.p2p.protocolo.TomaPayload
 import com.alberto.medp2p_poc.data.security.KeyVaultManager
@@ -106,6 +107,10 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     private val _linkEvents = MutableSharedFlow<LinkResult>(extraBufferCapacity = 8)
     val linkEvents: SharedFlow<LinkResult> = _linkEvents
 
+    /** PACIENTE: solicitudes de vinculación que tiene que aceptar o rechazar. */
+    private val _solicitudes = MutableStateFlow<List<P2PMessagingService.SolicitudVinculacion>>(emptyList())
+    val solicitudesVinculacion: StateFlow<List<P2PMessagingService.SolicitudVinculacion>> = _solicitudes.asStateFlow()
+
     /** Cambia cada vez que llegan o se envían datos: las pantallas abiertas recargan. */
     private val _cambios = MutableStateFlow(0L)
     val cambios: StateFlow<Long> = _cambios.asStateFlow()
@@ -134,7 +139,9 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
             ownerPeerId = session.peerId,
             lastLoginAt = session.lastLoginAt
         )
-        messagingService = P2PMessagingService(getApplication(), dbHelper)
+        // Reutiliza el nodo si sigue en marcha (se cerró la pantalla, no la sesión)
+        messagingService = P2PMessagingService.obtener(getApplication(), dbHelper, session.peerId)
+        ServicioSincronizacion.iniciar(getApplication())
 
         viewModelScope.launch {
             messagingService.syncEvents.collect { timestamp ->
@@ -144,6 +151,9 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
         viewModelScope.launch {
             messagingService.avisos.collect { _linkEvents.emit(LinkResult(true, it)) }
+        }
+        viewModelScope.launch {
+            messagingService.solicitudesVinculacion.collect { _solicitudes.value = it }
         }
         // Reconexión automática: el servicio reintenta el relay en segundo plano
         viewModelScope.launch {
@@ -249,10 +259,11 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 _linkEvents.emit(LinkResult(false, "Sin conexión: la vinculación necesita red."))
                 return@launch
             }
+            // Queda pendiente hasta que el paciente acepte la vinculación en su móvil
             val patient = Patient(
                 fullName = fullName.trim(), peerId = code.peerId, allergies = allergies.trim(),
                 avatarColorIndex = (fullName.hashCode() and 0x7FFFFFFF) % 8,
-                lastSyncAt = System.currentTimeMillis())
+                lastSyncAt = System.currentTimeMillis(), pendiente = true)
             val yaExistia = dbHelper.obtenerPacientePorPeerId(code.peerId, owner) != null
             try {
                 // Se guarda ANTES de enviar: al aceptar, el paciente envía enseguida su
@@ -263,16 +274,26 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                 if (!aceptado) {
                     if (!yaExistia) dbHelper.eliminarPaciente(patient.id, revocarClave = false)
                     _linkEvents.emit(LinkResult(false,
-                        "El paciente no aceptó la vinculación: debe tener la app abierta y el código no puede estar caducado ni usado."))
+                        "No se pudo enviar la solicitud: el paciente debe tener la app abierta y el código no puede estar caducado ni usado."))
                     return@launch
                 }
                 recargar()
-                _linkEvents.emit(LinkResult(true, "Paciente ${patient.fullName} vinculado."))
+                _linkEvents.emit(LinkResult(true,
+                    if (yaExistia) "Solicitud enviada a ${patient.fullName}."
+                    else "Solicitud enviada a ${patient.fullName}: tiene que aceptarla en su móvil."))
             } catch (e: Exception) {
                 Log.e(TAG, "Error vinculando paciente: ${e.message}")
                 if (!yaExistia) runCatching { dbHelper.eliminarPaciente(patient.id, revocarClave = false) }
                 _linkEvents.emit(LinkResult(false, "Error al vincular el paciente."))
             }
+        }
+    }
+
+    /** PACIENTE: acepta o rechaza en su móvil la solicitud de vinculación de un cuidador. */
+    fun responderVinculacion(cuidadorPeerId: String, aceptar: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            messagingService.responderVinculacion(cuidadorPeerId, aceptar)
+            recargar()
         }
     }
 
@@ -328,6 +349,13 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     fun crearPauta(patientPeerId: String, medicacion: String, dosis: String,
                    intervaloHoras: Int, fechaInicio: Long, fechaFin: Long) {
         viewModelScope.launch(Dispatchers.IO) {
+            // El paciente rechazaría la pauta si todavía no ha aceptado la vinculación
+            val paciente = dbHelper.obtenerPacientePorPeerId(patientPeerId, currentOwnerPeerId)
+            if (paciente?.pendiente == true) {
+                _linkEvents.emit(LinkResult(false,
+                    "${paciente.fullName} todavía no ha aceptado la vinculación en su móvil."))
+                return@launch
+            }
             val pauta = Pauta(pacientePeerId = patientPeerId, autorPeerId = currentOwnerPeerId,
                 medicacion = medicacion.trim(), dosis = dosis.trim(), intervaloHoras = intervaloHoras,
                 fechaInicio = fechaInicio, fechaFin = fechaFin)
@@ -445,7 +473,11 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun updateOwnAllergies(allergies: String) {
-        viewModelScope.launch(Dispatchers.IO) { dbHelper.actualizarAlergiasPropias(currentOwnerPeerId, allergies.trim()) }
+        viewModelScope.launch(Dispatchers.IO) {
+            // Se guardan y se envían a los cuidadores (PERFIL_PACIENTE)
+            if (::messagingService.isInitialized) messagingService.actualizarAlergiasPropias(allergies.trim())
+            else dbHelper.actualizarAlergiasPropias(currentOwnerPeerId, allergies.trim())
+        }
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -456,18 +488,42 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     fun ficheroMedidas(): File = RegistroMedidas.fichero(getApplication())
     fun borrarMedidas() { RegistroMedidas.borrar(getApplication()) }
 
+    /**
+     * Serie de [n] PING al primer vínculo (cuidador → su paciente; paciente → su
+     * primer cuidador). Devuelve el destino usado, o null si no hay ninguno.
+     */
+    fun medirSeriePing(n: Int, alAvanzar: (Int) -> Unit, alTerminar: (String) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val owner = currentOwnerPeerId
+            val destino = dbHelper.obtenerPacientes(owner).firstOrNull()?.peerId
+                ?: dbHelper.obtenerCuidadoresVinculados(owner).firstOrNull()?.peerId
+            val texto = if (destino == null || !::messagingService.isInitialized) {
+                "No hay ningún dispositivo vinculado al que medir."
+            } else {
+                val ok = messagingService.medirSeriePing(destino, n) { i ->
+                    viewModelScope.launch(Dispatchers.Main) { alAvanzar(i) }
+                }
+                "$ok de $n PING confirmados."
+            }
+            withContext(Dispatchers.Main) { alTerminar(texto) }
+        }
+    }
+
     // ══════════════════════════════════════════════════════════════
     // Cierre y borrado de la cuenta
     // ══════════════════════════════════════════════════════════════
 
     override fun onCleared() {
         super.onCleared()
-        if (::messagingService.isInitialized) messagingService.shutdown()
+        // El nodo NO se detiene al cerrar la pantalla: sigue en marcha mientras la
+        // sesión esté abierta (servicio en primer plano), sobre todo en el móvil
+        // del paciente, que reenvía las tomas. Solo se detiene al cerrar sesión.
         activeHost = null
     }
 
     fun shutdown() {
-        if (::messagingService.isInitialized) messagingService.shutdown()
+        P2PMessagingService.detenerActivo()
+        ServicioSincronizacion.detener(getApplication())
         activeHost = null
         storedPrivateKey = null
         _dashboard.value = DashboardData()

@@ -49,10 +49,23 @@ object DosisProgramada {
         }
         return dosis
     }
+
+    /**
+     * Dosis anteriores a la que toca ahora dentro de las últimas [ventanaMs]:
+     * las candidatas a "omitidas" si no tienen ninguna toma registrada. Así una
+     * dosis olvidada no desaparece sin rastro cuando llega la siguiente.
+     */
+    fun anteriores(pauta: Pauta, ahora: Long, ventanaMs: Long): List<Long> {
+        val limite = actual(pauta, ahora) ?: (ahora + 1)
+        return entre(pauta, ahora - ventanaMs, ahora).filter { it < limite }
+    }
 }
 
-/** Dosis prevista pendiente de administrar (una alerta del panel). */
-data class AlertaDosis(val pauta: Pauta, val dosisProgramada: Long)
+/**
+ * Dosis prevista pendiente de administrar (una alerta del panel). [omitida]:
+ * dosis anterior a la actual que nadie registró (se puede registrar tarde).
+ */
+data class AlertaDosis(val pauta: Pauta, val dosisProgramada: Long, val omitida: Boolean = false)
 
 /** Misma dosis prevista registrada más de una vez: posible sobredosificación. */
 data class ConflictoDosis(

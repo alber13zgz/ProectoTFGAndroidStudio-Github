@@ -91,7 +91,8 @@ fun PantallaAlertasPendientes(
                         onAbrir              = { viewModel.comprobarSincronizacion(alerta.pauta.pacientePeerId) },
                         onSuministrada       = { temp, sintomas, notas ->
                             viewModel.registrarSuministro(alerta, temp, sintomas, notas)
-                        }
+                        },
+                        resolverCodigo       = { viewModel.procesarCodigoEscaneado(it) }
                     )
                 }
             }

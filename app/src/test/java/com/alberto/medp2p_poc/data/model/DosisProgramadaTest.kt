@@ -47,4 +47,26 @@ class DosisProgramadaTest {
         assertEquals(emptyList<Long>(), DosisProgramada.entre(pauta, inicio + 80 * h, inicio + 90 * h))
         assertEquals(10, DosisProgramada.entre(pauta, 0, Long.MAX_VALUE / 2).size)   // 72 h / 8 h + 1
     }
+
+    // Dosis omitidas: las anteriores a la que toca ahora, dentro de la ventana; nunca la actual
+    @Test
+    fun anteriores_sonLasDosisPasadasSinLaActual() {
+        val ahora = inicio + 17 * h                       // toca la dosis de las 16 h
+        assertEquals(listOf(inicio, inicio + 8 * h), DosisProgramada.anteriores(pauta, ahora, 24 * h))
+        assertEquals(listOf(inicio + 8 * h), DosisProgramada.anteriores(pauta, ahora, 10 * h))
+    }
+
+    // Si se adelanta la siguiente dosis (tolerancia), la anterior sigue contando como pasada
+    @Test
+    fun anteriores_conLaSiguienteAdelantada() {
+        val ahora = inicio + 7 * h + 30 * 60_000          // ya cuenta como la dosis de las 8 h
+        assertEquals(listOf(inicio), DosisProgramada.anteriores(pauta, ahora, 24 * h))
+    }
+
+    // Una pauta terminada: todas sus dosis de la ventana son anteriores
+    @Test
+    fun anteriores_pautaTerminada() {
+        val ahora = inicio + 80 * h
+        assertEquals(listOf(inicio + 64 * h, inicio + 72 * h), DosisProgramada.anteriores(pauta, ahora, 20 * h))
+    }
 }

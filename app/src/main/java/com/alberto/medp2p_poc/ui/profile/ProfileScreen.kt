@@ -308,14 +308,30 @@ private fun SeccionMedidas(dashboardViewModel: DashboardViewModel) {
                     RegistroMedidas.IDA_Y_VUELTA -> "Envío y acuse"
                     RegistroMedidas.REPLICACION  -> "Replicación entre cuidadores"
                     RegistroMedidas.VACIADO_COLA -> "Vaciado de la cola al reconectar"
+                    RegistroMedidas.SERIE_PING   -> "Serie de PING (medición)"
                     else -> r.medida
                 }
                 Text(nombre, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = ProfileColors.TextPrimary)
-                Text("${r.n} medidas · mediana ${r.mediana} ms · p95 ${r.p95} ms · máx. ${r.max} ms",
+                Text("${r.n} medidas · mín. ${r.min} · mediana ${r.mediana}" +
+                    (r.p95?.let { " · p95 $it" } ?: "") + " · máx. ${r.max} ms",
                     fontSize = 13.sp, color = ProfileColors.TextSecondary)
                 Spacer(Modifier.height(8.dp))
             }
         }
+        // Depuración: genera muestras suficientes para un percentil 95 válido
+        var progreso by remember { mutableStateOf<String?>(null) }
+        OutlinedButton(
+            onClick = {
+                progreso = "Enviando PING 0/100…"
+                dashboardViewModel.medirSeriePing(100,
+                    alAvanzar = { i -> progreso = "Enviando PING $i/100…" },
+                    alTerminar = { msg -> progreso = msg; version++ })
+            },
+            enabled = progreso?.startsWith("Enviando") != true,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        ) { Text("Medir 100 PING") }
+        progreso?.let { Text(it, fontSize = 13.sp, color = ProfileColors.TextSecondary) }
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
                 onClick = {

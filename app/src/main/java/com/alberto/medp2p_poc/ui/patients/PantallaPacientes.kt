@@ -431,9 +431,10 @@ private fun PatientCard(
                     }
                 }
                 Text(
-                    text     = "Vinculado el ${formatDate(patient.linkedAt)}",
+                    text     = if (patient.pendiente) "Pendiente de que el paciente acepte en su móvil"
+                               else "Vinculado el ${formatDate(patient.linkedAt)}",
                     fontSize = 11.sp,
-                    color    = PatColors.TextSecondary,
+                    color    = if (patient.pendiente) PatColors.ErrorRed else PatColors.TextSecondary,
                     modifier = Modifier.padding(top = 2.dp)
                 )
             }
@@ -448,9 +449,12 @@ private fun PatientCard(
                         tint               = if (patient.isFavorite) PatColors.FavoriteGold else PatColors.TextSecondary
                     )
                 }
-                IconButton(onClick = { showDeleteConfirm = true }, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Outlined.PersonRemove, "Desvincular a ${patient.fullName}",
-                        modifier = Modifier.size(20.dp), tint = PatColors.TextSecondary)
+                // Icono con texto: en el test SUS el icono solo no se encontraba
+                TextButton(onClick = { showDeleteConfirm = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Icon(Icons.Outlined.PersonRemove, contentDescription = null,
+                        modifier = Modifier.size(18.dp), tint = PatColors.ErrorRed)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Desvincular", fontSize = 13.sp, color = PatColors.ErrorRed)
                 }
             }
         }
@@ -461,7 +465,7 @@ private fun PatientCard(
             onDismissRequest = { showDeleteConfirm = false },
             icon = { Icon(Icons.Outlined.Warning, null, tint = PatColors.ErrorRed) },
             title = { Text("Desvincular paciente", fontWeight = FontWeight.Bold) },
-            text  = { Text("Dejarás de atender a este paciente: se borra de tu lista y su móvil dejará de aceptar tus registros en cuanto reciba el aviso. Los registros que ya están en su historial se conservan.",
+            text  = { Text("Dejarás de atender a este paciente: se borra de tu lista junto con sus pautas, tomas y notas de este móvil, y su móvil dejará de aceptar tus registros en cuanto reciba el aviso. Su historial se conserva en el móvil del paciente.",
                 fontSize = 14.sp, color = PatColors.TextSecondary) },
             confirmButton = {
                 Button(onClick = { onDelete(); showDeleteConfirm = false },

@@ -97,6 +97,30 @@ object Autorizacion {
         else -> null
     }
 
+    /** Respuesta a una vinculación: solo del propio paciente al que se pidió (aún pendiente o ya vinculado). */
+    fun respuestaVinculacion(emisor: String, p: RespuestaVinculacionPayload, v: Vinculos): String? = when {
+        p.pacientePeerId != emisor -> "solo el propio paciente puede responder a la vinculación"
+        !v.esPacienteVinculado(emisor) -> "no hay ninguna solicitud de vinculación a ese paciente"
+        else -> null
+    }
+
+    /**
+     * Inventario de la reconciliación: solo entre vinculados y siempre sobre el
+     * paciente de esa relación (el propio si soy el paciente; el emisor si soy cuidador).
+     */
+    fun inventario(propio: String, emisor: String, p: InventarioPayload, v: Vinculos): String? = when {
+        v.esCuidadorVinculado(emisor) -> if (p.pacientePeerId != propio) "el inventario es de otro paciente" else null
+        v.esPacienteVinculado(emisor) -> if (p.pacientePeerId != emisor) "el inventario es de otro paciente" else null
+        else -> "remitente no vinculado"
+    }
+
+    /** Perfil (alergias): solo lo envía el propio paciente, y solo a un cuidador suyo. */
+    fun perfilPaciente(emisor: String, p: PerfilPacientePayload, v: Vinculos): String? = when {
+        p.pacientePeerId != emisor -> "el paciente solo puede enviar su propio perfil"
+        !v.esPacienteVinculado(emisor) -> "paciente no vinculado a este cuidador"
+        else -> null
+    }
+
     /** Notas clínicas y PING: cualquier dispositivo vinculado, en cualquier sentido. */
     fun entreVinculados(emisor: String, v: Vinculos): String? =
         if (v.esCuidadorVinculado(emisor) || v.esPacienteVinculado(emisor)) null else "remitente no vinculado"

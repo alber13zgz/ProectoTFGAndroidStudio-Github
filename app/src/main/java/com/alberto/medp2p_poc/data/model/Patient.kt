@@ -18,7 +18,9 @@ data class Patient(
     val lastSyncAt: Long? = null,
     val isFavorite: Boolean = false,
     val avatarColorIndex: Int = 0,
-    val photoUri: String = ""
+    val photoUri: String = "",
+    /** El paciente todavía no ha aceptado la vinculación en su móvil. */
+    val pendiente: Boolean = false
 ) {
     /** Iniciales para el avatar circular (máx. 2 caracteres). */
     val initials: String

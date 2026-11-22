@@ -127,7 +127,12 @@ class ReceptorRecordatorios : BroadcastReceiver() {
                 Recordatorios.mostrar(context)
                 Recordatorios.programarSiguiente(context)
             }
-            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_BOOT_COMPLETED -> {
+                Recordatorios.programarSiguiente(context)
+                // Tras reiniciar no hay sesión: los datos siguen cifrados con la contraseña
+                if (com.alberto.medp2p_poc.data.security.CajaFuerte.perfil(context) != null)
+                    ServicioSincronizacion.avisarInicioSesion(context)
+            }
             AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> Recordatorios.programarSiguiente(context)
         }
     }

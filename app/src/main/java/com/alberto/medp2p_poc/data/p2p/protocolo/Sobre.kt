@@ -29,6 +29,9 @@ object TipoMensaje {
     const val NOTA_CLINICA         = "NOTA_CLINICA"
     const val ACTUALIZAR_CLAVE     = "ACTUALIZAR_CLAVE"
     const val PING                 = "PING"
+    const val PERFIL_PACIENTE      = "PERFIL_PACIENTE"       // paciente → cuidadores: sus alergias
+    const val RESPUESTA_VINCULACION = "RESPUESTA_VINCULACION" // paciente → cuidador: acepta o rechaza
+    const val INVENTARIO           = "INVENTARIO"            // reconciliación: identificadores que tengo
 
     /** Registros clínicos firmados por su autor y replicados por el paciente. */
     val REGISTROS = setOf(NUEVA_PAUTA, REGISTRO_TOMA, SUSPENDER_PAUTA, ANULAR_TOMA)
@@ -125,6 +128,27 @@ data class EventoPayload(
 /** Quien envía se da de baja (o da de baja al otro) de la relación. */
 @Serializable
 data class DesvincularPayload(val peerId: String)
+
+/**
+ * Datos del perfil del paciente que necesitan sus cuidadores (las alergias).
+ * Lo envía solo el propio paciente, que es quien las mantiene; el sobre va
+ * firmado por su identidad, así que nadie más puede cambiarlas.
+ */
+/**
+ * Reconciliación al reconectar: identificadores de los registros (pautas, tomas
+ * y eventos) de [pacientePeerId] que tiene el emisor desde [desde]. El otro
+ * extremo le envía los que le faltan, así se recupera cualquier mensaje perdido,
+ * rechazado o caducado.
+ */
+@Serializable
+data class InventarioPayload(val pacientePeerId: String, val desde: Long, val ids: List<String>)
+
+/** El paciente acepta o rechaza en su móvil la solicitud de vinculación de un cuidador. */
+@Serializable
+data class RespuestaVinculacionPayload(val pacientePeerId: String, val aceptada: Boolean)
+
+@Serializable
+data class PerfilPacientePayload(val pacientePeerId: String, val alergias: String, val timestamp: Long)
 
 @Serializable
 data class NotaPayload(

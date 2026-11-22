@@ -30,13 +30,19 @@ object RegistroMedidas {
     const val IDA_Y_VUELTA = "ida_y_vuelta"
     const val REPLICACION = "replicacion"
     const val VACIADO_COLA = "vaciado_cola"
+    /** Serie de PING lanzada a mano desde el perfil para tener >100 muestras por red. */
+    const val SERIE_PING = "serie_ping"
 
     private const val TAG = "P2P_MEDIDAS"
     private const val FICHERO = "medidas.csv"
-    private const val CABECERA = "fecha,medida,detalle,ms,red,modelo,android"
+    // epoch_ms: instante exacto del reloj de este móvil, para corregir el desfase entre relojes
+    private const val CABECERA = "fecha,medida,detalle,ms,red,modelo,android,epoch_ms"
+
+    /** Por debajo de este número de muestras el percentil 95 no tiene sentido estadístico. */
+    const val MIN_MUESTRAS_P95 = 100
 
     data class Medida(val medida: String, val detalle: String, val ms: Long)
-    data class Resumen(val medida: String, val n: Int, val mediana: Long, val p95: Long, val max: Long)
+    data class Resumen(val medida: String, val n: Int, val min: Long, val mediana: Long, val p95: Long?, val max: Long)
 
     private val bloqueo = Any()
 
@@ -45,7 +51,8 @@ object RegistroMedidas {
         val linea = listOf(
             SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()),
             medida, detalle, ms.toString(), tipoRed(ctx),
-            "${Build.MANUFACTURER} ${Build.MODEL}".replace(",", " "), Build.VERSION.RELEASE
+            "${Build.MANUFACTURER} ${Build.MODEL}".replace(",", " "), Build.VERSION.RELEASE,
+            System.currentTimeMillis().toString()
         ).joinToString(",")
         synchronized(bloqueo) {
             runCatching {
@@ -66,11 +73,14 @@ object RegistroMedidas {
         }
     }
 
-    /** Mediana, percentil 95 y máximo de cada medida. */
+    /** Mínimo, mediana y máximo de cada medida; el percentil 95 solo con suficientes muestras. */
     fun resumen(ctx: Context): List<Resumen> =
         leer(ctx).groupBy { it.medida }.map { (medida, lista) ->
             val v = lista.map { it.ms }.sorted()
-            Resumen(medida, v.size, v[v.size / 2], v[((v.size - 1) * 95) / 100], v.last())
+            val n = v.size
+            val mediana = if (n % 2 == 1) v[n / 2] else (v[n / 2 - 1] + v[n / 2]) / 2
+            val p95 = if (n >= MIN_MUESTRAS_P95) v[((n - 1) * 95) / 100] else null
+            Resumen(medida, n, v.first(), mediana, p95, v.last())
         }.sortedBy { it.medida }
 
     fun fichero(ctx: Context): File = File(File(ctx.filesDir, "medidas").apply { mkdirs() }, FICHERO)

@@ -24,6 +24,8 @@ data class PatientDetailState(
     val pautasActivas: List<Pauta> = emptyList(),
     val pautasSuspendidas: List<PautaSuspendida> = emptyList(),
     val tomas: List<TomaHistorial> = emptyList(),
+    /** Dosis de los últimos 7 días que nadie registró (no desaparecen sin rastro). */
+    val omitidas: List<com.alberto.medp2p_poc.data.model.AlertaDosis> = emptyList(),
     val notas: List<NotaClinica> = emptyList(),
     val isLoading: Boolean = true,
     val errorMessage: String? = null
@@ -58,6 +60,8 @@ class PatientDetailViewModel(application: Application) : AndroidViewModel(applic
                     pautasActivas     = dbHelper.obtenerPautasActivas(peerId),
                     pautasSuspendidas = dbHelper.obtenerPautasSuspendidas(peerId),
                     tomas             = cargarTomas(peerId),
+                    omitidas          = dbHelper.obtenerDosisOmitidas(peerId, System.currentTimeMillis(),
+                                            7L * 24 * 60 * 60 * 1000),
                     notas             = dbHelper.obtenerNotas(peerId, ownerPeerId),
                     isLoading         = false
                 )

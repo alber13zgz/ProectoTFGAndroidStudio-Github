@@ -140,6 +140,8 @@ fun PantallaDashboardClinico(
 
             Spacer(modifier = Modifier.height(20.dp))
 
+            com.alberto.medp2p_poc.ui.comun.AvisoHoraAutomatica(Modifier.padding(bottom = 16.dp))
+
             // Posible sobredosificación: la misma dosis prevista registrada más de una vez
             val conflictos by viewModel.conflictosDosis.collectAsStateWithLifecycle()
             if (conflictos.isNotEmpty()) {
@@ -149,7 +151,7 @@ fun PantallaDashboardClinico(
 
             if (alertas.isNotEmpty()) {
                 Text(
-                    text = "Dosis pendientes ahora",
+                    text = "Dosis pendientes",
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     color = DashColors.TextPrimary,
@@ -167,7 +169,8 @@ fun PantallaDashboardClinico(
                         onAbrir              = { viewModel.comprobarSincronizacion(alerta.pauta.pacientePeerId) },
                         onSuministrada       = { temp, sintomas, notas ->
                             viewModel.registrarSuministro(alerta, temp, sintomas, notas)
-                        }
+                        },
+                        resolverCodigo       = { viewModel.procesarCodigoEscaneado(it) }
                     )
                     Spacer(Modifier.height(8.dp))
                 }
@@ -635,9 +638,20 @@ internal fun AlertaMedicacionCard(
     ultimaSincronizacion: Long?,
     conectado: Boolean,
     onAbrir: () -> Unit,
-    onSuministrada: (Float?, String?, String?) -> Unit
+    onSuministrada: (Float?, String?, String?) -> Unit,
+    /** Resuelve el nombre de un código de barras (caché local y CIMA), para verificar la caja. */
+    resolverCodigo: (suspend (String) -> String?)? = null
 ) {
     val pauta = alerta.pauta
+    // Verificación opcional del fármaco: escanear la caja antes de darlo
+    var verificacion by remember { mutableStateOf<Pair<Boolean?, String>?>(null) }
+    val contexto = LocalContext.current
+    val escaner = remember(contexto) {
+        GmsBarcodeScanning.getClient(contexto, GmsBarcodeScannerOptions.Builder()
+            .setBarcodeFormats(Barcode.FORMAT_EAN_13, Barcode.FORMAT_EAN_8, Barcode.FORMAT_UPC_A)
+            .enableAutoZoom().build())
+    }
+    val alcance = rememberCoroutineScope()
     var showConfirmDialog by remember { mutableStateOf(false) }
 
     // <-- NUEVO: Estados para el formulario opcional
@@ -682,6 +696,16 @@ internal fun AlertaMedicacionCard(
                     fontSize = 11.sp,
                     color = DashColors.TextSecondary
                 )
+                if (alerta.omitida) {
+                    // Dosis anterior que nadie registró: no desaparece al llegar la siguiente
+                    Text(
+                        text = "⚠ No registrada (prevista el ${java.text.SimpleDateFormat("dd/MM 'a las' HH:mm",
+                            java.util.Locale.getDefault()).format(java.util.Date(alerta.dosisProgramada))})",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFC62828)
+                    )
+                }
             }
             Spacer(Modifier.width(8.dp))
             Button(
@@ -734,6 +758,32 @@ internal fun AlertaMedicacionCard(
                             )
                         }
                     }
+                    // Comprobar que la caja que se va a dar es la de la pauta
+                    if (resolverCodigo != null) {
+                        OutlinedButton(
+                            onClick = {
+                                escaner.startScan().addOnSuccessListener { codigo ->
+                                    val raw = codigo.rawValue ?: return@addOnSuccessListener
+                                    verificacion = null to "Comprobando la caja…"
+                                    alcance.launch {
+                                        val nombre = resolverCodigo(raw)
+                                        verificacion = when {
+                                            nombre == null -> null to "No se reconoce este código. Comprueba el nombre en la caja: debe ser ${pauta.medicacion}."
+                                            com.alberto.medp2p_poc.data.model.VerificacionMedicamento.coincide(pauta.medicacion, nombre) ->
+                                                true to "La caja coincide con la pauta ($nombre)."
+                                            else -> false to "¡Atención! La caja escaneada es “$nombre” y la pauta es de “${pauta.medicacion}”. Comprueba el medicamento antes de darlo."
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        ) { Text("Escanear la caja para comprobarla") }
+                        verificacion?.let { (ok, texto) ->
+                            Text(texto, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                                color = when (ok) { true -> Color(0xFF2E7D32); false -> DashColors.ErrorRed; null -> DashColors.TextSecondary })
+                        }
+                    }
+
                     Divider(color = DashColors.DividerLight, modifier = Modifier.padding(vertical = 8.dp))
                     Text("Registro clínico (opcional)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
 

@@ -14,11 +14,14 @@ import com.alberto.medp2p_poc.data.p2p.protocolo.Autorizacion
 import com.alberto.medp2p_poc.data.p2p.protocolo.DatosRegistro
 import com.alberto.medp2p_poc.data.p2p.protocolo.DesvincularPayload
 import com.alberto.medp2p_poc.data.p2p.protocolo.EventoPayload
+import com.alberto.medp2p_poc.data.p2p.protocolo.InventarioPayload
 import com.alberto.medp2p_poc.data.p2p.protocolo.MensajePendiente
 import com.alberto.medp2p_poc.data.p2p.protocolo.NotaPayload
 import com.alberto.medp2p_poc.data.p2p.protocolo.P2PEnvelope
 import com.alberto.medp2p_poc.data.p2p.protocolo.P2PReceipt
 import com.alberto.medp2p_poc.data.p2p.protocolo.PautaPayload
+import com.alberto.medp2p_poc.data.p2p.protocolo.PerfilPacientePayload
+import com.alberto.medp2p_poc.data.p2p.protocolo.RespuestaVinculacionPayload
 import com.alberto.medp2p_poc.data.p2p.protocolo.PoliticaCola
 import com.alberto.medp2p_poc.data.p2p.protocolo.Respuesta
 import com.alberto.medp2p_poc.data.p2p.protocolo.ResultadoEnvio
@@ -115,6 +118,10 @@ class P2PMessagingService(
         private const val INTERVALO_MANTENIMIENTO_MS = 30_000L
         // Si no hay contacto con el móvil de un paciente desde hace este tiempo, se le hace PING
         private const val PING_PACIENTE_MS = 5L * 60 * 1000
+        // Reconciliación: cada cuánto (además de al reconectar), qué periodo y cuántos identificadores
+        private const val RECONCILIAR_MS = 15L * 60 * 1000
+        private const val VENTANA_RECONCILIACION_MS = 30L * 24 * 60 * 60 * 1000
+        private const val MAX_IDS_INVENTARIO = 800
 
         private const val ESTADO_PENDIENTE = "PENDIENTE"
         private const val ESTADO_ENTREGADO = "ENTREGADO"
@@ -122,7 +129,30 @@ class P2PMessagingService(
 
         // Avisos de desvinculación: al confirmarse (o rechazarse) se borra la clave del par
         private val DESVINCULACIONES = setOf(TipoMensaje.DESVINCULAR_CUIDADOR, TipoMensaje.DESVINCULAR_PACIENTE)
+
+        // Un único nodo por proceso: sobrevive a que se cierre la pantalla (el
+        // servicio en primer plano mantiene vivo el proceso) y solo se detiene
+        // al cerrar sesión. Así el móvil del paciente sigue reenviando.
+        @Volatile private var activo: P2PMessagingService? = null
+
+        /** El nodo en marcha de [ownerPeerId] si lo hay; si no, uno nuevo. */
+        fun obtener(context: Context, dbHelper: AppDatabaseHelper, ownerPeerId: String): P2PMessagingService =
+            synchronized(this) {
+                activo?.takeIf { !it.detenido && it.ownerPeerId == ownerPeerId }
+                    ?: P2PMessagingService(context.applicationContext, dbHelper).also { nuevo ->
+                        activo?.shutdown()
+                        activo = nuevo
+                    }
+            }
+
+        /** Al cerrar sesión o borrar la cuenta. */
+        fun detenerActivo() = synchronized(this) {
+            activo?.shutdown()
+            activo = null
+        }
     }
+
+    @Volatile private var detenido = false
 
     /** Hay datos nuevos (registros recibidos o entregados): la interfaz recarga. */
     private val _syncEvents = MutableSharedFlow<Long>(replay = 0, extraBufferCapacity = 16)
@@ -135,6 +165,12 @@ class P2PMessagingService(
     /** true mientras hay conexión con el relay (la actualiza el bucle de mantenimiento). */
     private val _relayConectado = MutableStateFlow(false)
     val relayConectado: StateFlow<Boolean> = _relayConectado.asStateFlow()
+
+    /** PACIENTE: solicitudes de vinculación esperando a que las acepte o rechace. */
+    data class SolicitudVinculacion(val cuidadorPeerId: String, val nombre: String)
+    private val solicitudesPendientes = java.util.concurrent.ConcurrentHashMap<String, VincularCuidadorPayload>()
+    private val _solicitudes = MutableStateFlow<List<SolicitudVinculacion>>(emptyList())
+    val solicitudesVinculacion: StateFlow<List<SolicitudVinculacion>> = _solicitudes.asStateFlow()
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -300,7 +336,7 @@ class P2PMessagingService(
         }
 
         // Idempotente: si ya se procesó, se confirma sin volver a aplicarlo
-        if (!dbHelper.registrarMensajeRecibido(env.msgId, emisor, System.currentTimeMillis())) {
+        if (dbHelper.mensajeYaRecibido(env.msgId)) {
             Log.w(TAG, "[RECEPTOR] Mensaje repetido ${env.msgId.take(8)}: ya aplicado, se ignora")
             replyReceipt(ctx, env, Respuesta.ACK)
             return
@@ -316,7 +352,6 @@ class P2PMessagingService(
             // Cifrado con una clave mía ya retirada: el emisor lo deja pendiente
             // y lo reenviará cuando reciba la vigente (se la envío ahora)
             Log.w(TAG, "[CLAVES] Sobre de ${emisor.take(12)} cifrado con la época ${e.epoch}, ya retirada")
-            dbHelper.olvidarMensajeRecibido(env.msgId)
             replyReceipt(ctx, env, Respuesta.STALE_KEY)
             host?.let { node -> serviceScope.launch { runCatching { sincronizarClaves(node) } } }
             return
@@ -326,30 +361,45 @@ class P2PMessagingService(
         }
 
         val tipo = contenido?.tipo ?: "?"
+        // Marcar el mensaje como recibido, aplicarlo y encolar sus reenvíos es UNA
+        // sola transacción, y el acuse se envía después de confirmarla. Si la app
+        // se cierra a mitad no queda nada a medias: no se envía acuse, el emisor
+        // reintenta y el mensaje se aplica entero (incluido el reenvío a los demás).
+        // Si se rechaza, la transacción se deshace y el msgId queda libre.
+        var repetido = false
         val motivo: String? = if (contenido == null) "contenido ilegible" else try {
-            when (tipo) {
-                in TipoMensaje.REGISTROS        -> recibirRegistro(emisor, tipo, contenido.cuerpo)
-                TipoMensaje.VINCULAR_CUIDADOR    -> recibirVinculacion(emisor, contenido.cuerpo)
-                TipoMensaje.DESVINCULAR_CUIDADOR -> recibirBajaDeCuidador(emisor, contenido.cuerpo)
-                TipoMensaje.DESVINCULAR_PACIENTE -> recibirBajaDePaciente(emisor, contenido.cuerpo)
-                TipoMensaje.NOTA_CLINICA         -> recibirNota(emisor, contenido.cuerpo)
-                TipoMensaje.ACTUALIZAR_CLAVE     -> recibirClave(emisor, contenido.cuerpo)
-                TipoMensaje.PING                 -> recibirPing(emisor)
-                else -> "tipo de mensaje desconocido"
+            dbHelper.transaccion(confirmar = { it == null }) {
+                if (!dbHelper.registrarMensajeRecibido(env.msgId, emisor, System.currentTimeMillis())) {
+                    repetido = true            // llegó otra copia a la vez y ya se aplicó
+                    null
+                } else when (tipo) {
+                    in TipoMensaje.REGISTROS        -> recibirRegistro(emisor, tipo, contenido.cuerpo)
+                    TipoMensaje.VINCULAR_CUIDADOR    -> recibirVinculacion(emisor, contenido.cuerpo)
+                    TipoMensaje.DESVINCULAR_CUIDADOR -> recibirBajaDeCuidador(emisor, contenido.cuerpo)
+                    TipoMensaje.DESVINCULAR_PACIENTE -> recibirBajaDePaciente(emisor, contenido.cuerpo)
+                    TipoMensaje.NOTA_CLINICA         -> recibirNota(emisor, contenido.cuerpo)
+                    TipoMensaje.ACTUALIZAR_CLAVE     -> recibirClave(emisor, contenido.cuerpo)
+                    TipoMensaje.PING                 -> recibirPing(emisor)
+                    TipoMensaje.PERFIL_PACIENTE      -> recibirPerfil(emisor, contenido.cuerpo)
+                    TipoMensaje.RESPUESTA_VINCULACION -> recibirRespuestaVinculacion(emisor, contenido.cuerpo)
+                    TipoMensaje.INVENTARIO           -> recibirInventario(emisor, contenido.cuerpo)
+                    else -> "tipo de mensaje desconocido"
+                }
             }
         } catch (e: Exception) {
             "error procesando el contenido: ${e.message}"
         }
 
         if (motivo == null) {
-            Log.i(TAG, "[RECEPTOR] ✅ $tipo de ${emisor.take(12)} aplicado")
-            dbHelper.actualizarUltimoContacto(ownerPeerId, emisor, System.currentTimeMillis())
-            _syncEvents.emit(System.currentTimeMillis())
+            if (!repetido) {
+                Log.i(TAG, "[RECEPTOR] ✅ $tipo de ${emisor.take(12)} aplicado")
+                dbHelper.actualizarUltimoContacto(ownerPeerId, emisor, System.currentTimeMillis())
+                _syncEvents.emit(System.currentTimeMillis())
+                vaciarColaAhora()              // los reenvíos ya están confirmados en la cola
+            }
             replyReceipt(ctx, env, Respuesta.ACK)
         } else {
             Log.w(TAG, "[AUTORIZACION] ❌ $tipo de ${emisor.take(12)} denegado: $motivo")
-            // Libera el msgId: un reenvío legítimo posterior se vuelve a evaluar
-            dbHelper.olvidarMensajeRecibido(env.msgId)
             replyReceipt(ctx, env, Respuesta.REJECTED)
         }
     }
@@ -371,12 +421,71 @@ class P2PMessagingService(
         }
         Autorizacion.registroClinico(ownerPeerId, emisor, tipo, reg, datos, vinculos)?.let { return it }
 
+        // Si ya lo tenía (llega otra vez por la reconciliación) no se vuelve a reenviar
+        val nuevo = !dbHelper.existeRegistro(idDeRegistro(tipo, reg.contenido))
         guardarRegistro(reg)
+        if (!nuevo) return null
         if (vinculos.esCuidadorVinculado(emisor)) {
             replicarAOtrosCuidadores(reg, excluir = emisor)       // soy el paciente
         } else {
             medirReplicacion(reg)                                 // soy otro cuidador
         }
+        return null
+    }
+
+    private fun idDeRegistro(tipo: String, contenido: String): String = when (tipo) {
+        TipoMensaje.NUEVA_PAUTA   -> json.decodeFromString<PautaPayload>(contenido).id
+        TipoMensaje.REGISTRO_TOMA -> json.decodeFromString<TomaPayload>(contenido).id
+        else                      -> json.decodeFromString<EventoPayload>(contenido).id
+    }
+
+    // ══════════════════════════════════════════════════════════════
+    // Reconciliación al reconectar
+    //
+    // La cola garantiza que lo que se envía acaba llegando, pero un mensaje
+    // rechazado (p. ej. por un reloj desajustado), caducado o perdido por un
+    // fallo no se recuperaría nunca. Por eso, al reconectar y cada
+    // RECONCILIAR_MS, cada cuidador envía al paciente los identificadores de
+    // lo que tiene (INVENTARIO). El paciente le envía lo que le falta y le
+    // devuelve su propio inventario, con el que el cuidador reenvía lo suyo
+    // que el paciente no tenga. Lo que ya se tiene se ignora (INSERT OR IGNORE).
+    // ══════════════════════════════════════════════════════════════
+
+    private var ultimaReconciliacion = 0L
+
+    /** CUIDADOR: envía su inventario a cada paciente (al reconectar o si toca). */
+    private suspend fun reconciliar(node: Host, forzar: Boolean) {
+        val ahora = System.currentTimeMillis()
+        if (!forzar && ahora - ultimaReconciliacion < RECONCILIAR_MS) return
+        ultimaReconciliacion = ahora
+        dbHelper.obtenerPacientes(ownerPeerId).filter { !it.pendiente }.forEach { p ->
+            val ok = enviar(node, TipoMensaje.INVENTARIO, p.peerId, inventario(p.peerId, ahora - VENTANA_RECONCILIACION_MS))
+            Log.i(TAG, "[RECONCILIAR] Inventario a ${p.fullName}: ${if (ok) "enviado" else "no entregado"}")
+        }
+    }
+
+    /** Identificadores de los registros de [pacientePeerId] desde [desde] (con un máximo por tamaño). */
+    private fun inventario(pacientePeerId: String, desde: Long): String {
+        val ids = dbHelper.obtenerRegistrosConId(pacientePeerId, desde, TipoMensaje.NUEVA_PAUTA, TipoMensaje.REGISTRO_TOMA)
+            .map { it.first }
+        return json.encodeToString(InventarioPayload(pacientePeerId, desde, ids.takeLast(MAX_IDS_INVENTARIO)))
+    }
+
+    private fun recibirInventario(emisor: String, cuerpo: String): String? {
+        val inv = json.decodeFromString<InventarioPayload>(cuerpo)
+        Autorizacion.inventario(ownerPeerId, emisor, inv, vinculos)?.let { return it }
+        val soyPaciente = vinculos.esCuidadorVinculado(emisor)
+        val tiene = inv.ids.toHashSet()
+        val yaEnCola = dbHelper.contenidosPendientesA(ownerPeerId, emisor)
+        // El paciente envía todo lo que le falte al cuidador; el cuidador, solo lo que él firmó
+        val faltan = dbHelper.obtenerRegistrosConId(inv.pacientePeerId, inv.desde, TipoMensaje.NUEVA_PAUTA, TipoMensaje.REGISTRO_TOMA)
+            .filter { (id, r) -> id !in tiene && (soyPaciente || r.autorPeerId == ownerPeerId) && yaEnCola.none { it.contains(id) } }
+        faltan.forEach { (_, r) ->
+            encolar(emisor, r.tipo, json.encodeToString(RegistroFirmado(r.tipo, r.autorPeerId, r.contenido, r.firma)))
+        }
+        // El paciente devuelve su inventario para que el cuidador le reenvíe lo suyo que le falte
+        if (soyPaciente) encolar(emisor, TipoMensaje.INVENTARIO, inventario(ownerPeerId, inv.desde))
+        Log.i(TAG, "[RECONCILIAR] ${faltan.size} registro(s) que faltaban a ${emisor.take(12)} encolados")
         return null
     }
 
@@ -417,22 +526,51 @@ class P2PMessagingService(
     private fun replicarAOtrosCuidadores(reg: RegistroFirmado, excluir: String) {
         val destinos = dbHelper.obtenerCuidadoresVinculados(ownerPeerId).map { it.peerId }.filter { it != excluir }
         destinos.forEach { encolar(it, reg.tipo, json.encodeToString(reg)) }
-        if (destinos.isNotEmpty()) {
-            Log.i(TAG, "[SYNC] ${reg.tipo} replicado a ${destinos.size} cuidador(es)")
-            vaciarColaAhora()
-        }
+        if (destinos.isNotEmpty()) Log.i(TAG, "[SYNC] ${reg.tipo} encolado para ${destinos.size} cuidador(es)")
     }
 
     /**
-     * PACIENTE: un cuidador se vincula con el código del QR. Se guarda su
-     * clave de cifrado y se le envía todo el historial firmado.
+     * PACIENTE: un cuidador pide vincularse con el código del QR. Si el código y
+     * su clave son válidos, la solicitud queda pendiente hasta que el paciente
+     * la acepte en su móvil (consentimiento explícito): no se vincula solo.
      */
     private fun recibirVinculacion(emisor: String, cuerpo: String): String? {
         val p = json.decodeFromString<VincularCuidadorPayload>(cuerpo)
         Autorizacion.vincularCuidador(emisor, p) {
             dbHelper.consumirCodigoVinculacion(ownerPeerId, p.codigoVinculacion, System.currentTimeMillis())
         }?.let { return it }
+        solicitudesPendientes[emisor] = p
+        publicarSolicitudes()
+        Log.i(TAG, "[VINCULAR] Solicitud de ${p.cuidadorNombre}: pendiente de que el paciente la acepte")
+        return null
+    }
 
+    private fun publicarSolicitudes() {
+        _solicitudes.value = solicitudesPendientes.values.map { SolicitudVinculacion(it.cuidadorPeerId, it.cuidadorNombre) }
+    }
+
+    /**
+     * PACIENTE: acepta o rechaza en su móvil la solicitud de [cuidadorPeerId].
+     * Al aceptar, en una sola transacción se guarda el cuidador y su clave y se
+     * encolan la respuesta, el historial firmado y las alergias. Al rechazar se
+     * le avisa directamente (no hay vínculo, así que no se guarda su clave).
+     */
+    suspend fun responderVinculacion(cuidadorPeerId: String, aceptar: Boolean) = withContext(Dispatchers.IO) {
+        val p = solicitudesPendientes.remove(cuidadorPeerId) ?: return@withContext
+        publicarSolicitudes()
+        val respuesta = json.encodeToString(RespuestaVinculacionPayload(ownerPeerId, aceptar))
+        if (aceptar) {
+            dbHelper.transaccion { aplicarVinculacion(cuidadorPeerId, p, respuesta) }
+            _syncEvents.emit(System.currentTimeMillis())
+            vaciarColaAhora()
+        } else {
+            val node = host ?: return@withContext
+            enviar(node, TipoMensaje.RESPUESTA_VINCULACION, cuidadorPeerId, respuesta,
+                recipientKey = p.claveCifrado.epoch to p.claveCifrado.publicKey)
+        }
+    }
+
+    private fun aplicarVinculacion(emisor: String, p: VincularCuidadorPayload, respuesta: String) {
         // Si había un aviso de desvinculación de este cuidador aún sin entregar, ya no procede
         dbHelper.cancelarMensajesPendientes(ownerPeerId, emisor, TipoMensaje.DESVINCULAR_PACIENTE)
         dbHelper.guardarCuidadorVinculado(ownerPeerId, emisor, p.cuidadorNombre)
@@ -443,13 +581,31 @@ class P2PMessagingService(
         dbHelper.marcarEpochConfirmado(ownerPeerId, emisor, p.epocaPacienteVista)
         Log.i(TAG, "[RECEPTOR] Cuidador vinculado: ${p.cuidadorNombre}")
 
+        // Primero la respuesta (el cuidador deja de tenerlo como pendiente), luego el historial
+        encolar(emisor, TipoMensaje.RESPUESTA_VINCULACION, respuesta)
         val historial = dbHelper.obtenerRegistrosFirmadosDePaciente(ownerPeerId, TipoMensaje.NUEVA_PAUTA, TipoMensaje.REGISTRO_TOMA)
         historial.forEach { r ->
             encolar(emisor, r.tipo, json.encodeToString(RegistroFirmado(r.tipo, r.autorPeerId, r.contenido, r.firma)))
         }
-        if (historial.isNotEmpty()) {
-            Log.i(TAG, "[SYNC] ${historial.size} registros encolados para el nuevo cuidador")
-            vaciarColaAhora()
+        if (historial.isNotEmpty()) Log.i(TAG, "[SYNC] ${historial.size} registros encolados para el nuevo cuidador")
+        // Y sus alergias, que mantiene el propio paciente (si no ha puesto ninguna,
+        // se respetan las que el cuidador anotó al vincular)
+        if (dbHelper.obtenerPerfil(ownerPeerId)?.alergias.orEmpty().isNotBlank())
+            encolar(emisor, TipoMensaje.PERFIL_PACIENTE, perfilPropio())
+    }
+
+    /** CUIDADOR: el paciente ha aceptado o rechazado en su móvil la vinculación pedida. */
+    private fun recibirRespuestaVinculacion(emisor: String, cuerpo: String): String? {
+        val r = json.decodeFromString<RespuestaVinculacionPayload>(cuerpo)
+        Autorizacion.respuestaVinculacion(emisor, r, vinculos)?.let { return it }
+        val nombre = dbHelper.obtenerPacientePorPeerId(emisor, ownerPeerId)?.fullName ?: "El paciente"
+        if (r.aceptada) {
+            dbHelper.marcarPacienteAceptado(ownerPeerId, emisor)
+            _avisos.tryEmit("$nombre ha aceptado la vinculación.")
+        } else {
+            dbHelper.eliminarPacientePorPeerId(emisor, ownerPeerId)
+            dbHelper.cancelarPendientesA(ownerPeerId, emisor)
+            _avisos.tryEmit("$nombre ha rechazado la vinculación.")
         }
         return null
     }
@@ -498,12 +654,18 @@ class P2PMessagingService(
         return null
     }
 
-    /** Comprobación de contacto; de paso se envía lo que haya pendiente para ese dispositivo. */
-    private fun recibirPing(emisor: String): String? {
-        Autorizacion.entreVinculados(emisor, vinculos)?.let { return it }
-        vaciarColaAhora()
+    /** CUIDADOR: el paciente ha publicado sus alergias; sustituyen a las que hubiera. */
+    private fun recibirPerfil(emisor: String, cuerpo: String): String? {
+        val p = json.decodeFromString<PerfilPacientePayload>(cuerpo)
+        Autorizacion.perfilPaciente(emisor, p, vinculos)?.let { return it }
+        dbHelper.actualizarAlergiasDePaciente(ownerPeerId, emisor, p.alergias)
+        Log.i(TAG, "[SYNC] Alergias de ${emisor.take(12)} actualizadas")
         return null
     }
+
+    /** Comprobación de contacto; al confirmarse se envía lo que haya pendiente (procesarSobre). */
+    private fun recibirPing(emisor: String): String? =
+        Autorizacion.entreVinculados(emisor, vinculos)
 
     // ══════════════════════════════════════════════════════════════
     // Acuses de recibo firmados
@@ -555,6 +717,10 @@ class P2PMessagingService(
      * en marcha y el bucle de mantenimiento seguirá intentando reconectar.
      */
     suspend fun start(privKey: PrivKey, ownerPeerId: String): Host = withContext(Dispatchers.IO) {
+        // Ya en marcha (se volvió a abrir la pantalla con el nodo vivo): no se reinicia
+        val enMarcha = host
+        if (enMarcha != null && this@P2PMessagingService.ownerPeerId == ownerPeerId && _relayConectado.value)
+            return@withContext enMarcha
         this@P2PMessagingService.ownerPeerId = ownerPeerId
         this@P2PMessagingService.ownPrivKey = privKey
         dbHelper.purgarMensajesRecibidos(System.currentTimeMillis() - ValidadorSobres.MAX_ANTIGUEDAD_MS)
@@ -663,6 +829,8 @@ class P2PMessagingService(
                     }
                 }
                 comprobarPacientes(node)
+                runCatching { reconciliar(node, forzar = !estaba) }
+                    .onFailure { Log.e(TAG, "[RECONCILIAR] Error: ${it.message}") }
             }
             withTimeoutOrNull(INTERVALO_MANTENIMIENTO_MS) { despertar.receive() }
         }
@@ -686,6 +854,23 @@ class P2PMessagingService(
         val ok = enviar(node, TipoMensaje.PING, peerId, "{}")
         if (ok) _syncEvents.emit(System.currentTimeMillis())
         ok
+    }
+
+    /**
+     * Mediciones (apartado 6.4): envía [n] PING seguidos a [peerId] y registra el
+     * tiempo de ida y vuelta de cada uno como medida "serie_ping", separada del
+     * tráfico normal. Devuelve cuántos se confirmaron.
+     */
+    suspend fun medirSeriePing(peerId: String, n: Int, alAvanzar: (Int) -> Unit): Int = withContext(Dispatchers.IO) {
+        val node = host ?: return@withContext 0
+        var confirmados = 0
+        for (i in 1..n) {
+            val env = runCatching { buildEnvelope(TipoMensaje.PING, peerId, "{}") }.getOrNull() ?: break
+            if (enviarSobre(node, env, TipoMensaje.PING, medida = RegistroMedidas.SERIE_PING) == Respuesta.ACK) confirmados++
+            alAvanzar(i)
+        }
+        if (confirmados > 0) _syncEvents.emit(System.currentTimeMillis())
+        confirmados
     }
 
     // ══════════════════════════════════════════════════════════════
@@ -756,8 +941,10 @@ class P2PMessagingService(
         val contenido = json.encodeToString(PautaPayload(p.id, p.pacientePeerId, p.autorPeerId, p.medicacion,
             p.dosis, p.intervaloHoras, p.fechaInicio, p.fechaFin))
         val reg = firmar(TipoMensaje.NUEVA_PAUTA, contenido)
-        dbHelper.insertarPauta(p, contenido, reg.firma)
-        encolar(p.pacientePeerId, reg.tipo, json.encodeToString(reg))
+        dbHelper.transaccion {                 // guardar y encolar: todo o nada
+            dbHelper.insertarPauta(p, contenido, reg.firma)
+            encolar(p.pacientePeerId, reg.tipo, json.encodeToString(reg))
+        }
         vaciarColaAhora()
     }
 
@@ -766,8 +953,10 @@ class P2PMessagingService(
         val contenido = json.encodeToString(TomaPayload(t.id, t.pautaId, t.pacientePeerId, t.autorPeerId,
             t.timestamp, t.temperatura, t.sintomas, t.notas, autorNombre, t.dosisProgramada))
         val reg = firmar(TipoMensaje.REGISTRO_TOMA, contenido)
-        dbHelper.insertarToma(t, contenido, reg.firma)
-        encolar(t.pacientePeerId, reg.tipo, json.encodeToString(reg))
+        dbHelper.transaccion {
+            dbHelper.insertarToma(t, contenido, reg.firma)
+            encolar(t.pacientePeerId, reg.tipo, json.encodeToString(reg))
+        }
         vaciarColaAhora()
     }
 
@@ -776,8 +965,10 @@ class P2PMessagingService(
         val contenido = json.encodeToString(EventoPayload(e.id, e.tipo, e.objetivoId, e.pacientePeerId,
             e.autorPeerId, e.timestamp, e.motivo, autorNombre))
         val reg = firmar(e.tipo, contenido)
-        dbHelper.insertarEvento(e, contenido, reg.firma)
-        encolar(e.pacientePeerId, reg.tipo, json.encodeToString(reg))
+        dbHelper.transaccion {
+            dbHelper.insertarEvento(e, contenido, reg.firma)
+            encolar(e.pacientePeerId, reg.tipo, json.encodeToString(reg))
+        }
         vaciarColaAhora()
     }
 
@@ -820,6 +1011,24 @@ class P2PMessagingService(
         aceptado
     }
 
+    private fun perfilPropio(): String = json.encodeToString(PerfilPacientePayload(ownerPeerId,
+        dbHelper.obtenerPerfil(ownerPeerId)?.alergias.orEmpty(), System.currentTimeMillis()))
+
+    /**
+     * PACIENTE: guarda sus alergias y las envía a todos sus cuidadores (por la
+     * cola: a los que no estén conectados les llega al volver).
+     */
+    fun actualizarAlergiasPropias(alergias: String) {
+        dbHelper.transaccion {
+            dbHelper.actualizarAlergiasPropias(ownerPeerId, alergias)
+            val perfil = perfilPropio()
+            dbHelper.obtenerCuidadoresVinculados(ownerPeerId).forEach {
+                encolar(it.peerId, TipoMensaje.PERFIL_PACIENTE, perfil)
+            }
+        }
+        vaciarColaAhora()
+    }
+
     /**
      * CUIDADOR → PACIENTE: el cuidador se da de baja. Se encola: si el paciente
      * no está conectado, le llega al volver. La clave del paciente se conserva
@@ -836,9 +1045,11 @@ class P2PMessagingService(
      * datos; el aviso se encola y la clave se borra cuando se confirma.
      */
     fun desvincularCuidador(cuidadorPeerId: String) {
-        dbHelper.eliminarCuidadorVinculado(ownerPeerId, cuidadorPeerId, revocarClave = false)
-        dbHelper.cancelarPendientesA(ownerPeerId, cuidadorPeerId)
-        encolar(cuidadorPeerId, TipoMensaje.DESVINCULAR_PACIENTE, json.encodeToString(DesvincularPayload(ownerPeerId)))
+        dbHelper.transaccion {
+            dbHelper.eliminarCuidadorVinculado(ownerPeerId, cuidadorPeerId, revocarClave = false)
+            dbHelper.cancelarPendientesA(ownerPeerId, cuidadorPeerId)
+            encolar(cuidadorPeerId, TipoMensaje.DESVINCULAR_PACIENTE, json.encodeToString(DesvincularPayload(ownerPeerId)))
+        }
         vaciarColaAhora()
     }
 
@@ -862,7 +1073,10 @@ class P2PMessagingService(
      * Envía un sobre por el relay y devuelve la respuesta (Respuesta.*). Si el
      * destinatario lo confirma, mide el tiempo de ida y vuelta (ida_y_vuelta).
      */
-    private suspend fun enviarSobre(host: Host, envelope: P2PEnvelope, tipo: String, silencioso: Boolean = false): String = withContext(Dispatchers.IO) {
+    private suspend fun enviarSobre(
+        host: Host, envelope: P2PEnvelope, tipo: String, silencioso: Boolean = false,
+        medida: String = RegistroMedidas.IDA_Y_VUELTA
+    ): String = withContext(Dispatchers.IO) {
         try {
             val stream = host.newStream<Unit>(listOf(PROTOCOL_ID), relayPeerId, relayMultiaddr)
                 .stream.get(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -891,7 +1105,7 @@ class P2PMessagingService(
                 Respuesta.ACK -> {
                     // Acuse firmado del destino: si es un paciente, cuenta como sincronización
                     dbHelper.actualizarUltimoContacto(ownerPeerId, envelope.destPeerId, System.currentTimeMillis())
-                    RegistroMedidas.registrar(context, RegistroMedidas.IDA_Y_VUELTA, tipo, ms)
+                    RegistroMedidas.registrar(context, medida, tipo, ms)
                     Log.i(TAG, "[SEND] ✅ $tipo entregado en $ms ms (${envelope.msgId.take(8)})")
                 }
                 Respuesta.STALE_KEY    -> Log.w(TAG, "[SEND] El destino renovó su clave: $tipo queda pendiente")
@@ -907,6 +1121,7 @@ class P2PMessagingService(
     }
 
     fun shutdown() {
+        detenido = true
         mantenimientoJob?.cancel()
         redCallback?.let { cb ->
             runCatching {

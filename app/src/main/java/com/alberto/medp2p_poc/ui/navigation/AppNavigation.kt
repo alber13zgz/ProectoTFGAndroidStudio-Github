@@ -189,6 +189,12 @@ fun ClinicalAppNavigation(
                 LaunchedEffect(Unit) {
                     dashboardViewModel.linkEvents.collect { if (it.ok) patientsViewModel.loadPatients() }
                 }
+                // También tras cada mensaje aplicado (p. ej. la aceptación del paciente):
+                // el aviso se emite antes de confirmar la transacción y la recarga
+                // podía leer todavía el paciente como pendiente
+                LaunchedEffect(dashboardData.lastSyncTimestamp) {
+                    patientsViewModel.loadPatients()
+                }
                 PantallaPacientes(
                     viewModel              = patientsViewModel,
                     onPacienteSeleccionado = { peerId ->

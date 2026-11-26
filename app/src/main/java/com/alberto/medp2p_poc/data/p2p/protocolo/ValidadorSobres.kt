@@ -2,7 +2,6 @@ package com.alberto.medp2p_poc.data.p2p.protocolo
 
 import com.alberto.medp2p_poc.data.p2p.CryptoUtils
 
-// ══════════════════════════════════════════════════════════════════════
 // Primera etapa de la recepción: autenticidad y vigencia del sobre, antes
 // de descifrar nada. Rechaza:
 //   - versiones de formato distintas,
@@ -10,7 +9,6 @@ import com.alberto.medp2p_poc.data.p2p.CryptoUtils
 //   - marcas de tiempo más de 5 minutos en el futuro o de más de 30 días,
 //   - firmas Ed25519 que no corresponden al senderPeerId.
 // Después, el registro de mensajes recibidos detecta las repeticiones.
-// ══════════════════════════════════════════════════════════════════════
 object ValidadorSobres {
 
     /** Tolerancia a relojes desincronizados entre móviles. */

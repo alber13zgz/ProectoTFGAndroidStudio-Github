@@ -3,7 +3,6 @@ package com.alberto.medp2p_poc.data.p2p
 import io.libp2p.core.crypto.PrivKey
 import kotlinx.serialization.Serializable
 
-// ══════════════════════════════════════════════════════════════════════
 // Registro clínico (pauta, toma o evento) FIRMADO POR SU AUTOR.
 //
 // La firma del sobre solo autentica a quien lo envía en ese salto. Cuando el
@@ -11,7 +10,6 @@ import kotlinx.serialization.Serializable
 // cuidadores, el sobre lo firma el paciente; esta segunda firma, que viaja
 // dentro y se guarda junto al registro, permite a cualquier cuidador
 // comprobar QUIÉN lo creó realmente, aunque nunca haya hablado con él.
-// ══════════════════════════════════════════════════════════════════════
 @Serializable
 data class RegistroFirmado(
     val tipo: String,         // NUEVA_PAUTA | REGISTRO_TOMA | SUSPENDER_PAUTA | ANULAR_TOMA

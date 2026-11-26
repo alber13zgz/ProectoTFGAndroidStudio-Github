@@ -288,7 +288,7 @@ private fun Titulo(texto: String) {
         modifier = Modifier.semantics { heading() })
 }
 
-// ══ MEDICACIÓN: pautas vigentes (se pueden suspender) y suspendidas ══
+// MEDICACIÓN: pautas vigentes (se pueden suspender) y suspendidas
 @Composable
 private fun TabMedicaciones(
     pautasActivas: List<Pauta>,
@@ -402,7 +402,7 @@ private fun PautaSuspendidaCard(s: PautaSuspendida) {
     }
 }
 
-// ══ NOTAS entre el cuidador y el paciente ══
+// NOTAS entre el cuidador y el paciente
 @Composable
 private fun TabNotas(notas: List<NotaClinica>, onAddNote: (String) -> Unit) {
     var noteInput   by remember { mutableStateOf("") }
@@ -490,7 +490,7 @@ private fun NotaCard(nota: NotaClinica) {
     }
 }
 
-// ══ HISTORIAL DE TOMAS (RF-08) ══
+// Historial de tomas (RF-08)
 // Todas las dosis registradas por cualquier cuidador, la más reciente arriba.
 // Si dos cuidadores registraron la misma dosis sin conexión, se conservan ambos
 // registros (append-only) y aquí se avisa. Quien registró una toma por error
@@ -728,7 +728,7 @@ private fun NuevaPautaPacienteBottomSheet(
     var intervaloText    by remember { mutableStateOf("8") }
     var duracionDiasText by remember { mutableStateOf("") }
 
-    // ── ESTADOS DEL ESCÁNER HÍBRIDO ──
+    // Estados del escáner híbrido
     var isSearchingDrug by remember { mutableStateOf(false) }
     var showManualDrugDialog by remember { mutableStateOf(false) }
     var pendingBarcode by remember { mutableStateOf("") }
@@ -766,7 +766,7 @@ private fun NuevaPautaPacienteBottomSheet(
                 fontWeight = FontWeight.Bold, color = DetailColors.TextPrimary)
             Text("Para: $patientName", fontSize = 13.sp, color = DetailColors.PrimaryBlue, fontWeight = FontWeight.SemiBold)
 
-            // ── CAMPO DE MEDICACIÓN CON ESCÁNER ──
+            // Campo de medicación con escáner
             OutlinedTextField(
                 value = medicacion,
                 onValueChange = { medicacion = it },
@@ -873,7 +873,7 @@ private fun NuevaPautaPacienteBottomSheet(
         }
     }
 
-    // ── DIÁLOGO FALLBACK (MANUAL) ──
+    // Diálogo fallback (MANUAL)
     if (showManualDrugDialog) {
         AlertDialog(
             onDismissRequest = { showManualDrugDialog = false },

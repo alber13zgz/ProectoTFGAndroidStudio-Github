@@ -1,23 +1,8 @@
 package com.alberto.medp2p_poc.data.p2p.nfc
 
-// ══════════════════════════════════════════════════════════════════════
-// Vinculación por NFC entre dos móviles (alternativa al QR).
-//
-// Android Beam, que permitía enviar datos de un móvil a otro, se eliminó en
-// Android 10. Por eso se usa Host Card Emulation (HCE): el móvil del paciente
-// se comporta como una tarjeta sin contacto (ISO 7816-4 sobre ISO-DEP) y el
-// del cuidador la lee en modo lector.
-//
-// Intercambio (un único comando):
-//   cuidador → paciente:  SELECT por AID   00 A4 04 00 | Lc | AID | 00
-//   paciente → cuidador:  <código de vinculación UTF-8> 90 00
-//                         6A 82 si el paciente no está mostrando su código
-//
-// Transporta exactamente el mismo código de un solo uso que el QR (caduca a
-// los 15 min) y solo mientras el paciente tiene abierto el diálogo de
-// vinculación. El alcance del NFC (unos 4 cm) mantiene la garantía del QR:
-// hay que estar físicamente junto al paciente.
-// ══════════════════════════════════════════════════════════════════════
+// Vinculación por NFC con Host Card Emulation: el móvil del paciente actúa como
+// tarjeta y responde al SELECT del cuidador (AID propio) con el mismo código de
+// un solo uso del QR, o con 6A 82 si no lo está mostrando.
 object ApduVinculacion {
 
     /** AID propietario (empieza por F0, rango reservado a aplicaciones privadas): "F0" + "MEDP2P". */

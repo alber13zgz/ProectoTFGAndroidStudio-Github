@@ -2,11 +2,9 @@ package com.alberto.medp2p_poc.data.model
 
 import java.util.UUID
 
-// ──────────────────────────────────────────────────────────────────────
 // Paciente en el directorio del cuidador (tabla paciente_vinculado). El
 // peerId identifica su dispositivo y no se muestra en la interfaz.
 // avatarColorIndex da a cada paciente un color fijo sin guardar imágenes.
-// ──────────────────────────────────────────────────────────────────────
 
 data class Patient(
     val id: String = UUID.randomUUID().toString(),

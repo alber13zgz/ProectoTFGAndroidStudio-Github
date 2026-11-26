@@ -6,7 +6,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-// ══════════════════════════════════════════════════════════════════════
 // PROTOCOLO /medp2p/registro/1.0.0 — formato del sobre, versión 4.
 //
 // En claro solo viaja lo que el relay necesita para enrutar y el receptor
@@ -15,7 +14,6 @@ import kotlinx.serialization.json.Json
 // se rellena hasta un múltiplo de 1 KB, de modo que el relay no puede saber
 // si un sobre es una toma, una pauta o una vinculación, ni deducirlo por
 // su tamaño exacto.
-// ══════════════════════════════════════════════════════════════════════
 
 /** Tipos de mensaje (viajan cifrados dentro de [ContenidoSobre]). */
 object TipoMensaje {
@@ -76,7 +74,7 @@ data class ContenidoSobre(
     val relleno: String = ""
 )
 
-// ── Contenido de cada tipo de mensaje ───────────────────────────────
+// Contenido de cada tipo de mensaje
 
 @Serializable
 data class VincularCuidadorPayload(
@@ -159,7 +157,7 @@ data class NotaPayload(
     val autorNombre: String
 )
 
-// ── Utilidades del formato ──────────────────────────────────────────
+// Utilidades del formato
 
 object Sobres {
 

@@ -51,9 +51,7 @@ private object ClinicalColors {
     val DividerLight = Color(0xFFE8EDF2)
 }
 
-// ══════════════════════════════════════════════════════════════
-// ══ PANTALLA PRINCIPAL DE AUTENTICACION ══════════════════════
-// ══════════════════════════════════════════════════════════════
+// Pantalla principal de autenticacion
 
 @Composable
 fun AuthScreen(viewModel: AuthViewModel) {
@@ -186,9 +184,7 @@ fun AuthScreen(viewModel: AuthViewModel) {
     }
 }
 
-// ══════════════════════════════════════════════════════════════
-// ══ CABECERA CON EL LOGO ═════════════════════════════════════
-// ══════════════════════════════════════════════════════════════
+// Cabecera con el logo
 
 @Composable
 private fun AuthHeader() {
@@ -223,9 +219,7 @@ private fun AuthHeader() {
     }
 }
 
-// ══════════════════════════════════════════════════════════════
-// ══ TARJETA DE REGISTRO ═════════════════════════════════════
-// ══════════════════════════════════════════════════════════════
+// Tarjeta de registro
 
 @Composable
 private fun RegistrationCard(
@@ -392,9 +386,7 @@ private fun RegistrationCard(
     }
 }
 
-// ══════════════════════════════════════════════════════════════
-// ══ TARJETA DE LOGIN ════════════════════════════════════════
-// ══════════════════════════════════════════════════════════════
+// Tarjeta de login
 
 @Composable
 private fun LoginCard(
@@ -419,7 +411,7 @@ private fun LoginCard(
             modifier = Modifier.padding(28.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // ── Avatar con iniciales ──
+            // Avatar con iniciales
             val initials = displayName
                 .split(" ")
                 .take(2)
@@ -518,7 +510,7 @@ private fun LoginCard(
                 Text("Entrar", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
 
-            // ── Texto de confianza ──
+            // Texto de confianza
             Spacer(modifier = Modifier.height(16.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -538,9 +530,7 @@ private fun LoginCard(
                 )
             }
 
-            // ══════════════════════════════════════════════════
-            // ══ BOTON CAMBIAR DE CUENTA (NUEVO) ═════════════
-            // ══════════════════════════════════════════════════
+            // Boton cambiar de cuenta
             Spacer(modifier = Modifier.height(20.dp))
             HorizontalDivider(color = ClinicalColors.DividerLight, thickness = 1.dp)
             Spacer(modifier = Modifier.height(16.dp))
@@ -565,7 +555,7 @@ private fun LoginCard(
         }
     }
 
-    // ── Dialogo de confirmacion (para evitar borrado accidental) ──
+    // Dialogo de confirmacion (para evitar borrado accidental)
     if (showResetConfirm) {
         AlertDialog(
             onDismissRequest = { showResetConfirm = false },
@@ -613,9 +603,7 @@ private fun LoginCard(
     }
 }
 
-// ══════════════════════════════════════════════════════════════
-// ══ TARJETA DE CARGA ════════════════════════════════════════
-// ══════════════════════════════════════════════════════════════
+// Tarjeta de carga
 
 @Composable
 private fun LoadingCard(message: String) {
@@ -657,9 +645,7 @@ private fun LoadingCard(message: String) {
     }
 }
 
-// ══════════════════════════════════════════════════════════════
-// ══ TARJETA DE EXITO ════════════════════════════════════════
-// ══════════════════════════════════════════════════════════════
+// Tarjeta de exito
 
 @Composable
 private fun SuccessCard(displayName: String) {
@@ -737,9 +723,7 @@ private fun SuccessCard(displayName: String) {
     }
 }
 
-// ══════════════════════════════════════════════════════════════
-// ══ COMPONENTES REUTILIZABLES ═══════════════════════════════
-// ══════════════════════════════════════════════════════════════
+// Componentes reutilizables
 
 @Composable
 private fun RoleCard(

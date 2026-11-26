@@ -876,7 +876,7 @@ private fun NuevaPautaBottomSheet(
     var frecuenciaText   by remember { mutableStateOf("8") }
     var duracionDiasText by remember { mutableStateOf("") }
 
-    // ── NUEVOS ESTADOS PARA EL ESCÁNER HÍBRIDO ──
+    // Nuevos estados para el escáner híbrido
     var isSearchingDrug by remember { mutableStateOf(false) }
     var showManualDrugDialog by remember { mutableStateOf(false) }
     var pendingBarcode by remember { mutableStateOf("") }
@@ -937,7 +937,7 @@ private fun NuevaPautaBottomSheet(
                 }
             }
 
-            // ── CAMPO DE MEDICACIÓN CON ESCÁNER ──
+            // Campo de medicación con escáner
             OutlinedTextField(
                 value = medicacion,
                 onValueChange = { medicacion = it },
@@ -1046,7 +1046,7 @@ private fun NuevaPautaBottomSheet(
         }
     }
 
-    // ── DIÁLOGO FALLBACK: Introducción manual del fármaco ──
+    // DIÁLOGO FALLBACK: Introducción manual del fármaco
     if (showManualDrugDialog) {
         AlertDialog(
             onDismissRequest = { showManualDrugDialog = false },

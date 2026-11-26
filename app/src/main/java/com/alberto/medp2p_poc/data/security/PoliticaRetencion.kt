@@ -1,19 +1,9 @@
 package com.alberto.medp2p_poc.data.security
 
-// ══════════════════════════════════════════════════════════════════════
-// Cuánto tiempo se conservan las claves privadas de cifrado anteriores.
-//
-// Tras renovar la clave (época N+1), la de la época N se sigue necesitando
-// para descifrar mensajes que los demás cifraron antes de conocer la nueva.
-// Se conserva hasta que:
-//   - todos los dispositivos vinculados han confirmado la clave nueva y han
-//     pasado GRACIA_MS desde la renovación (margen para mensajes en vuelo), o
-//   - han pasado MAX_RETENCION_MS desde la renovación, aunque falte alguna
-//     confirmación (coincide con la validez máxima de un mensaje).
-// Si después llega un mensaje cifrado con una clave ya borrada, el receptor
-// responde STALE_KEY y el emisor lo reenvía cifrado con la clave nueva.
+// Cuánto se conservan las claves de cifrado anteriores tras renovar: hasta que todos
+// los vínculos confirman la nueva y pasa GRACIA_MS, o como máximo MAX_RETENCION_MS.
+// Si luego llega un mensaje cifrado con una clave borrada se responde STALE_KEY.
 // La clave vigente nunca se borra.
-// ══════════════════════════════════════════════════════════════════════
 object PoliticaRetencion {
 
     const val GRACIA_MS = 7L * 24 * 60 * 60 * 1000

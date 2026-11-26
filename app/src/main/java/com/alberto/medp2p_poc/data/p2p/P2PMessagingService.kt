@@ -71,37 +71,10 @@ import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
 
-// ══════════════════════════════════════════════════════════════════════
-// SERVICIO DE MENSAJERÍA P2P — protocolo /medp2p/registro/1.0.0, sobre v4.
-//
-// ARQUITECTURA: relay de capa de aplicación (servidor en AWS)
-//   1. El móvil abre un stream libp2p (TCP + Noise XX + Yamux) con el relay.
-//   2. El relay lee destPeerId del sobre y lo reenvía al destino si está
-//      conectado; si no, responde PEER_OFFLINE.
-//   3. El destino responde con un acuse FIRMADO que el relay devuelve.
-//
-// SEGURIDAD EXTREMO A EXTREMO (el relay no es de confianza):
-//   - Confidencialidad: el contenido (tipo de mensaje + cuerpo + relleno a
-//     múltiplos de 1 KB) va cifrado con X25519 efímero + HKDF + AES-256-GCM
-//     hacia la clave de cifrado vigente del destinatario. El relay solo ve
-//     emisor, destino, hora y un tamaño redondeado.
-//   - Autenticidad: sobres y acuses firmados con Ed25519 (identidad del PeerId);
-//     pautas, tomas y eventos llevan además la firma de su AUTOR (RegistroFirmado).
-//   - Repeticiones: msgId único + ventana temporal + tabla mensaje_recibido.
-//   - Autorización: cada tipo exige un vínculo concreto (protocolo.Autorizacion).
-//
-// CLAVES DE CIFRADO: épocas renovables a mano; ACTUALIZAR_CLAVE firmado a cada
-// par hasta su ACK; retención según PoliticaRetencion; STALE_KEY si llega un
-// mensaje cifrado con una clave ya retirada; se borran al desvincular.
-//
-// OFFLINE-FIRST:
-//   - Todo se guarda en local y se encola (cola_envio) antes de enviarse; un
-//     bucle en segundo plano reconecta y reintenta (PoliticaCola).
-//   - Replicación en estrella: el móvil del paciente reenvía cada registro de
-//     un cuidador a los demás y envía todo el historial a un cuidador nuevo.
-//   - Append-only: nada se sobrescribe; suspender una pauta o anular una toma
-//     es un registro nuevo (evento).
-// ══════════════════════════════════════════════════════════════════════
+// Servicio de mensajería P2P (protocolo /medp2p/registro/1.0.0).
+// Envía y recibe los sobres a través del relay, que solo los reenvía: el contenido
+// va cifrado y firmado de extremo a extremo (CryptoUtils, Sobres). También gestiona
+// la cola de envío, el reenvío del paciente al resto de cuidadores y la reconciliación.
 
 class P2PMessagingService(
     private val context: Context,
@@ -196,9 +169,7 @@ class P2PMessagingService(
         override fun autorDeToma(tomaId: String) = dbHelper.autorDeToma(tomaId)
     }
 
-    // ══════════════════════════════════════════════════════════════
     // Receptor de mensajes entrantes
-    // ══════════════════════════════════════════════════════════════
     private fun buildReceiverBinding(): ProtocolBinding<Unit> = object : ProtocolBinding<Unit> {
         override val protocolDescriptor = ProtocolDescriptor(PROTOCOL_ID)
 
@@ -213,7 +184,7 @@ class P2PMessagingService(
                         json.decodeFromString<P2PEnvelope>(texto)
                     } catch (e: Exception) {
                         // Incluye sobres de versiones anteriores: ya no se aceptan
-                        Log.w(TAG, "[RECEPTOR] ❌ Sobre con formato inválido: ${e.message}")
+                        Log.w(TAG, "[RECEPTOR] Sobre con formato inválido: ${e.message}")
                         reply(ctx, Respuesta.REJECTED)
                         return
                     }
@@ -229,9 +200,7 @@ class P2PMessagingService(
         }
     }
 
-    // ══════════════════════════════════════════════════════════════
     // Claves de cifrado propias
-    // ══════════════════════════════════════════════════════════════
 
     /** Clave de cifrado vigente de este dispositivo (para el QR de vinculación). */
     fun claveCifradoActual(): KeyVaultManager.EncKey = keyVault.getOrCreateEncryptionKey()
@@ -269,9 +238,7 @@ class P2PMessagingService(
         dbHelper.obtenerParesSinConfirmar(ownerPeerId, nueva.epoch).size
     }
 
-    // ══════════════════════════════════════════════════════════════
     // Construcción del sobre
-    // ══════════════════════════════════════════════════════════════
 
     /**
      * Empaqueta tipo + cuerpo con relleno, lo cifra para la clave vigente del
@@ -313,16 +280,14 @@ class P2PMessagingService(
         val envelope = try {
             buildEnvelope(tipo, destPeerId, cuerpo, recipientKey)
         } catch (e: Exception) {
-            Log.e(TAG, "[SEND] ❌ No se pudo preparar $tipo: ${e.message}")
+            Log.e(TAG, "[SEND] No se pudo preparar $tipo: ${e.message}")
             return false
         }
         return enviarSobre(host, envelope, tipo) == Respuesta.ACK
     }
 
-    // ══════════════════════════════════════════════════════════════
     // Recepción: autenticidad → repeticiones → descifrado
     //            → autorización → persistencia → acuse firmado
-    // ══════════════════════════════════════════════════════════════
     private suspend fun procesarSobre(ctx: ChannelHandlerContext, env: P2PEnvelope) {
         val emisor = env.senderPeerId
         if (emisor == ownerPeerId) {          // comprobación del propio enlace con el relay
@@ -330,7 +295,7 @@ class P2PMessagingService(
             return
         }
         ValidadorSobres.validar(env, ownerPeerId, System.currentTimeMillis())?.let { motivo ->
-            Log.w(TAG, "[RECEPTOR] ❌ Sobre de ${emisor.take(12)} rechazado: $motivo")
+            Log.w(TAG, "[RECEPTOR] Sobre de ${emisor.take(12)} rechazado: $motivo")
             replyReceipt(ctx, env, Respuesta.REJECTED)
             return
         }
@@ -392,19 +357,19 @@ class P2PMessagingService(
 
         if (motivo == null) {
             if (!repetido) {
-                Log.i(TAG, "[RECEPTOR] ✅ $tipo de ${emisor.take(12)} aplicado")
+                Log.i(TAG, "[RECEPTOR] $tipo de ${emisor.take(12)} aplicado")
                 dbHelper.actualizarUltimoContacto(ownerPeerId, emisor, System.currentTimeMillis())
                 _syncEvents.emit(System.currentTimeMillis())
                 vaciarColaAhora()              // los reenvíos ya están confirmados en la cola
             }
             replyReceipt(ctx, env, Respuesta.ACK)
         } else {
-            Log.w(TAG, "[AUTORIZACION] ❌ $tipo de ${emisor.take(12)} denegado: $motivo")
+            Log.w(TAG, "[AUTORIZACION] $tipo de ${emisor.take(12)} denegado: $motivo")
             replyReceipt(ctx, env, Respuesta.REJECTED)
         }
     }
 
-    // ── Cada función devuelve el motivo del rechazo, o null si se aplicó ──
+    // Cada función devuelve el motivo del rechazo, o null si se aplicó
 
     /** Pautas, tomas y eventos firmados por su autor (directos o reenviados por el paciente). */
     private fun recibirRegistro(emisor: String, tipo: String, cuerpo: String): String? {
@@ -439,17 +404,9 @@ class P2PMessagingService(
         else                      -> json.decodeFromString<EventoPayload>(contenido).id
     }
 
-    // ══════════════════════════════════════════════════════════════
-    // Reconciliación al reconectar
-    //
-    // La cola garantiza que lo que se envía acaba llegando, pero un mensaje
-    // rechazado (p. ej. por un reloj desajustado), caducado o perdido por un
-    // fallo no se recuperaría nunca. Por eso, al reconectar y cada
-    // RECONCILIAR_MS, cada cuidador envía al paciente los identificadores de
-    // lo que tiene (INVENTARIO). El paciente le envía lo que le falta y le
-    // devuelve su propio inventario, con el que el cuidador reenvía lo suyo
-    // que el paciente no tenga. Lo que ya se tiene se ignora (INSERT OR IGNORE).
-    // ══════════════════════════════════════════════════════════════
+    // Reconciliación: al reconectar y cada RECONCILIAR_MS, cada cuidador envía al
+    // paciente los identificadores de lo que tiene (INVENTARIO); el paciente le envía
+    // lo que le falta y le devuelve su inventario para recibir lo que le falte a él.
 
     private var ultimaReconciliacion = 0L
 
@@ -667,9 +624,7 @@ class P2PMessagingService(
     private fun recibirPing(emisor: String): String? =
         Autorizacion.entreVinculados(emisor, vinculos)
 
-    // ══════════════════════════════════════════════════════════════
     // Acuses de recibo firmados
-    // ══════════════════════════════════════════════════════════════
 
     private fun reply(ctx: ChannelHandlerContext, response: String) {
         if (ctx.channel().isActive) ctx.writeAndFlush(Unpooled.copiedBuffer("$response\n", CharsetUtil.UTF_8))
@@ -692,15 +647,13 @@ class P2PMessagingService(
             return Respuesta.ERROR
         }
         if (!ValidadorSobres.acuseValido(receipt, envelope)) {
-            Log.e(TAG, "[SEND] ❌ Acuse con firma inválida o de otro mensaje: posible manipulación del relay")
+            Log.e(TAG, "[SEND] Acuse con firma inválida o de otro mensaje: posible manipulación del relay")
             return Respuesta.ERROR
         }
         return receipt.status
     }
 
-    // ══════════════════════════════════════════════════════════════
     // Arranque del nodo y mantenimiento en segundo plano
-    // ══════════════════════════════════════════════════════════════
 
     private fun buildNode(privKey: PrivKey): Host = host {
         identity { factory = { privKey } }
@@ -738,7 +691,7 @@ class P2PMessagingService(
         mantenimientoJob = serviceScope.launch { bucleMantenimiento(node) }
 
         conectarRelay(node)
-        Log.i(TAG, "[START] ✅ Conectado al relay.")
+        Log.i(TAG, "[START] Conectado al relay.")
         node
     }
 
@@ -873,9 +826,7 @@ class P2PMessagingService(
         confirmados
     }
 
-    // ══════════════════════════════════════════════════════════════
     // Cola de envío (cola_envio)
-    // ══════════════════════════════════════════════════════════════
 
     private fun encolar(destPeerId: String, tipo: String, cuerpo: String) =
         dbHelper.encolarMensaje(ownerPeerId, UUID.randomUUID().toString(), destPeerId, tipo, cuerpo)
@@ -912,7 +863,7 @@ class P2PMessagingService(
                     ResultadoEnvio.ENTREGADO -> dbHelper.actualizarEstadoMensaje(m.msgId, ESTADO_ENTREGADO)
                     ResultadoEnvio.RECHAZADO -> {
                         dbHelper.actualizarEstadoMensaje(m.msgId, ESTADO_RECHAZADO)
-                        Log.e(TAG, "[COLA] ❌ ${m.tipo} a ${m.destPeerId.take(12)} descartado ($respuesta)")
+                        Log.e(TAG, "[COLA] ${m.tipo} a ${m.destPeerId.take(12)} descartado ($respuesta)")
                     }
                     ResultadoEnvio.PENDIENTE -> dbHelper.actualizarEstadoMensaje(m.msgId, ESTADO_PENDIENTE)
                 }
@@ -922,14 +873,12 @@ class P2PMessagingService(
             }
         )
         if (entregados > 0) {
-            Log.i(TAG, "[COLA] ✅ $entregados mensaje(s) entregados")
+            Log.i(TAG, "[COLA] $entregados mensaje(s) entregados")
             _syncEvents.emit(System.currentTimeMillis())
         }
     }
 
-    // ══════════════════════════════════════════════════════════════
     // API para la capa de presentación
-    // ══════════════════════════════════════════════════════════════
 
     private fun firmar(tipo: String, contenido: String): RegistroFirmado {
         val identity = checkNotNull(ownPrivKey) { "Servicio P2P no iniciado" }
@@ -1106,16 +1055,16 @@ class P2PMessagingService(
                     // Acuse firmado del destino: si es un paciente, cuenta como sincronización
                     dbHelper.actualizarUltimoContacto(ownerPeerId, envelope.destPeerId, System.currentTimeMillis())
                     RegistroMedidas.registrar(context, medida, tipo, ms)
-                    Log.i(TAG, "[SEND] ✅ $tipo entregado en $ms ms (${envelope.msgId.take(8)})")
+                    Log.i(TAG, "[SEND] $tipo entregado en $ms ms (${envelope.msgId.take(8)})")
                 }
                 Respuesta.STALE_KEY    -> Log.w(TAG, "[SEND] El destino renovó su clave: $tipo queda pendiente")
-                Respuesta.PEER_OFFLINE -> Log.w(TAG, "[SEND] ⚠️ Destino desconectado: $tipo queda pendiente")
-                Respuesta.REJECTED     -> Log.e(TAG, "[SEND] ❌ El receptor rechazó $tipo")
+                Respuesta.PEER_OFFLINE -> Log.w(TAG, "[SEND] Destino desconectado: $tipo queda pendiente")
+                Respuesta.REJECTED     -> Log.e(TAG, "[SEND] El receptor rechazó $tipo")
                 else                   -> Log.w(TAG, "[SEND] Respuesta no verificable: $tipo queda pendiente")
             }
             estado
         } catch (e: Exception) {
-            if (!silencioso) Log.e(TAG, "[SEND] ❌ Error enviando $tipo: ${e.cause?.message ?: e.message}")
+            if (!silencioso) Log.e(TAG, "[SEND] Error enviando $tipo: ${e.cause?.message ?: e.message}")
             Respuesta.ERROR
         }
     }

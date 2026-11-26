@@ -30,12 +30,10 @@ import com.alberto.medp2p_poc.ui.auth.AuthViewModel
 import com.alberto.medp2p_poc.ui.dashboard.DashboardViewModel
 import com.alberto.medp2p_poc.ui.navigation.ClinicalAppNavigation
 
-// ══════════════════════════════════════════════════════════════════════
 // Orquesta las dos fases de la app:
 //   FASE 1 (acceso):  AuthViewModel → AuthScreen (contraseña → caja fuerte)
 //   FASE 2 (app):     DashboardViewModel → ClinicalAppNavigation
 // La red (libp2p) vive en P2PMessagingService, que arranca DashboardViewModel.
-// ══════════════════════════════════════════════════════════════════════
 class MainActivity : ComponentActivity() {
 
     private val authViewModel: AuthViewModel by viewModels()

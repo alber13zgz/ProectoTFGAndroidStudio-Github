@@ -110,7 +110,7 @@ fun ProfileScreen(
                 .verticalScroll(rememberScrollState()).padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // ══ FOTO ══
+            // Foto
             Box(modifier = Modifier.size(120.dp), contentAlignment = Alignment.Center) {
                 if (displayBitmap != null) {
                     Image(bitmap = displayBitmap.asImageBitmap(), contentDescription = "Foto de perfil",
@@ -135,7 +135,7 @@ fun ProfileScreen(
             }
             Spacer(Modifier.height(28.dp))
 
-            // ══ INFORMACIÓN PERSONAL ══
+            // Información personal
             Seccion("Información personal") {
                 OutlinedTextField(
                     value = displayName, onValueChange = { displayName = it; saved = false },
@@ -177,7 +177,7 @@ fun ProfileScreen(
             }
             Spacer(Modifier.height(16.dp))
 
-            // ══ IDENTIDAD Y SEGURIDAD ══
+            // Identidad y seguridad
             Seccion("Identidad y seguridad") {
                 Text("Rol: ${data.role.displayLabel}", fontSize = 14.sp, color = ProfileColors.PrimaryBlue,
                     fontWeight = FontWeight.Medium)
@@ -206,11 +206,11 @@ fun ProfileScreen(
             }
             Spacer(Modifier.height(16.dp))
 
-            // ══ MEDICIONES (validación del TFG) ══
+            // Mediciones (validación del TFG)
             SeccionMedidas(dashboardViewModel)
             Spacer(Modifier.height(16.dp))
 
-            // ══ SESIÓN Y CUENTA ══
+            // Sesión y cuenta
             OutlinedButton(
                 onClick  = onCerrarSesion,
                 modifier = Modifier.fillMaxWidth().height(52.dp),

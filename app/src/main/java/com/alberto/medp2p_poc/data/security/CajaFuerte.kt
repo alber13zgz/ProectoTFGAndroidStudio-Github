@@ -20,26 +20,10 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-// ══════════════════════════════════════════════════════════════════════
-// Caja fuerte de la aplicación: guarda las claves privadas y la clave de
-// la base de datos con dos capas de cifrado.
-//
-//   1. Contraseña del usuario → KEK (PBKDF2, 600 000 iteraciones) que cifra
-//      la clave de datos (DEK). Sin la contraseña no se puede abrir nada.
-//   2. Clave AES-256 del Android Keystore (no extraíble, respaldada por
-//      hardware cuando el móvil lo permite) que cifra lo anterior. Copiar
-//      los ficheros de la app a otro dispositivo no sirve para atacar la
-//      contraseña por fuerza bruta.
-//
-// La DEK solo está en memoria mientras la sesión está abierta (tras el
-// login) y se borra al cerrar sesión. La DEK cifra:
-//   - la clave de identidad Ed25519 (de la que sale el PeerId),
-//   - las claves de cifrado X25519 de cada época,
-//   - la clave de la base de datos SQLCipher.
-//
-// Sustituye a EncryptedSharedPreferences (androidx.security-crypto), que
-// Google declaró obsoleta en 2025 recomendando usar el Keystore directamente.
-// ══════════════════════════════════════════════════════════════════════
+// Guarda las claves privadas y la clave de la base de datos con dos capas:
+// la clave de datos (DEK) va cifrada con la contraseña (CifradoContrasena) y,
+// encima, con una clave del Android Keystore que no se puede extraer.
+// La DEK solo está en memoria mientras la sesión está abierta.
 object CajaFuerte {
 
     private const val TAG = "P2P_SECURITY"
@@ -70,7 +54,7 @@ object CajaFuerte {
 
     val desbloqueada: Boolean get() = dek != null
 
-    // ── Perfil y sesión ──────────────────────────────────────────────
+    // Perfil y sesión
 
     fun perfil(ctx: Context): PerfilPublico? {
         val blob = prefs(ctx).getString(K_PERFIL, null) ?: return null
@@ -159,7 +143,7 @@ object CajaFuerte {
         return habia
     }
 
-    // ── Secretos (requieren la sesión abierta) ───────────────────────
+    // Secretos (requieren la sesión abierta)
 
     fun identidad(ctx: Context): PrivKey =
         unmarshalPrivateKey(leerSecreto(ctx, K_IDENTIDAD) ?: error("No hay identidad"))
@@ -184,7 +168,7 @@ object CajaFuerte {
         return CifradoContrasena.abrir(clave, b64(blob), nombre)
     }
 
-    // ── Android Keystore ─────────────────────────────────────────────
+    // Android Keystore
 
     private fun keyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 

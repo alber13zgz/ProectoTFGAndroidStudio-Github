@@ -12,11 +12,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-// ══════════════════════════════════════════════════════════════════════
 // Lista de pacientes del cuidador, con búsqueda y filtro de favoritos.
 // init() recibe el PeerId del usuario (ownerPeerId), que filtra todas las
 // consultas. Vincular y desvincular necesitan red y los hace DashboardViewModel.
-// ══════════════════════════════════════════════════════════════════════
 
 data class PatientsUiState(
     val patients: List<Patient> = emptyList(),
@@ -43,11 +41,9 @@ class PatientsViewModel(application: Application) : AndroidViewModel(application
         private const val TAG = "P2P_PATIENTS"
     }
 
-    // ══════════════════════════════════════════════════════════════
     // init(): debe llamarse desde AppNavigation pasando el ownerPeerId
     // del usuario logueado antes de que la pantalla empiece a mostrar
     // datos. Si ownerPeerId ya está establecido, no recarga.
-    // ══════════════════════════════════════════════════════════════
     fun init(ownerPeerId: String) {
         if (this.ownerPeerId == ownerPeerId) return  // ya inicializado, evitar recarga innecesaria
         this.ownerPeerId = ownerPeerId

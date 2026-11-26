@@ -7,20 +7,10 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
-// ══════════════════════════════════════════════════════════════════════
-// Protección de los secretos con la contraseña del usuario.
-//
-// De la contraseña se deriva una clave (KEK) con PBKDF2-HMAC-SHA256 y
-// 600 000 iteraciones (valor recomendado por OWASP para esta función).
-// La KEK cifra con AES-256-GCM la clave de datos (DEK) del dispositivo,
-// que a su vez cifra las claves privadas y la clave de la base de datos.
-//
-// No se guarda ningún hash de la contraseña: si la contraseña es incorrecta,
-// la etiqueta GCM no cuadra y la DEK no se puede abrir.
-//
-// Esta parte no depende de Android (se prueba con JUnit); la capa del
-// Android Keystore se añade encima en CajaFuerte.
-// ══════════════════════════════════════════════════════════════════════
+// Protección con la contraseña: PBKDF2-HMAC-SHA256 (600.000 iteraciones) deriva la
+// KEK, que cifra con AES-256-GCM la clave de datos (DEK). No se guarda ningún hash:
+// con una contraseña incorrecta la etiqueta GCM no cuadra. No depende de Android
+// (se prueba con JUnit); la capa del Keystore está en CajaFuerte.
 object CifradoContrasena {
 
     const val ITERACIONES = 600_000

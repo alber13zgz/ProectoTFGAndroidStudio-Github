@@ -15,31 +15,11 @@ import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
-// ══════════════════════════════════════════════════════════════════════
-// CryptoUtils v4 — E2EE con claves de cifrado rotables (esquema tipo HPKE Base)
-//
-// SEPARACIÓN DE CLAVES:
-//   - Identidad (Ed25519, = PeerId): solo FIRMA. Nunca cambia.
-//   - Cifrado (X25519, una por dispositivo y "época"): se publica firmada
-//     por la identidad (EncryptionKeyBundle), se intercambia al vincular y
-//     se renueva manualmente con ACTUALIZAR_CLAVE.
-//
-// CIFRADO DE CADA MENSAJE:
-//   1. El emisor genera un par X25519 EFÍMERO y hace ECDH con la clave de
-//      cifrado vigente del destinatario.
-//   2. HKDF-SHA256 deriva la clave AES-256 (salt = ephPub || recipientPub).
-//   3. AES-256-GCM cifra el payload; cabecera (versión, época, ephPub) y
-//      AAD (emisor, destino) quedan autenticados. El tipo de mensaje va
-//      dentro del contenido cifrado, junto con un relleno que oculta el tamaño.
-//
-// Formato en el cable (Base64): [versión 1B][época 4B][ephPub 32B][IV 12B][cifrado+tag]
-//
-// El cifrado por sí solo NO autentica al emisor (cualquiera puede cifrar
-// para una clave pública conocida). La autenticidad la aporta sign()/
-// verifySignature(): cada sobre va firmado con la identidad Ed25519 del
-// emisor, y como el AAD incluye el senderPeerId, re-firmar un sobre ajeno
-// con otra identidad rompe el descifrado.
-// ══════════════════════════════════════════════════════════════════════
+// Cifrado de extremo a extremo de los sobres.
+// Cada mensaje usa una clave X25519 efímera, ECDH con la clave de cifrado vigente
+// del destinatario, HKDF-SHA256 y AES-256-GCM. El cifrado no identifica al emisor:
+// eso lo hace la firma Ed25519 de cada sobre (sign / verifySignature).
+// Formato: [versión 1B][época 4B][ephPub 32B][IV 12B][cifrado+tag], en Base64.
 /** El mensaje está cifrado para una época de clave que este dispositivo ya ha borrado. */
 class ClaveNoDisponibleException(val epoch: Int) :
     IllegalStateException("Clave de cifrado de la época $epoch no disponible")
@@ -56,7 +36,7 @@ object CryptoUtils {
     private val HKDF_INFO = "medp2p/e2ee/v4/aes-256-gcm".toByteArray(Charsets.UTF_8)
     private val random    = SecureRandom()
 
-    // ── Utilidades de codificación ───────────────────────────────────
+    // Utilidades de codificación
 
     /** Concatena campos con prefijo de longitud: dos listas distintas nunca dan los mismos bytes. */
     fun lengthPrefixed(vararg fields: String): ByteArray =
@@ -70,7 +50,7 @@ object CryptoUtils {
 
     fun fromB64(text: String): ByteArray = Base64.getDecoder().decode(text)
 
-    // ── Claves de cifrado X25519 ─────────────────────────────────────
+    // Claves de cifrado X25519
 
     /** Genera un par X25519 (privada, pública) para una nueva época de cifrado. */
     fun generarParX25519(): Pair<ByteArray, ByteArray> {
@@ -79,7 +59,7 @@ object CryptoUtils {
         return priv to pub
     }
 
-    // ── Cifrado de extremo a extremo ─────────────────────────────────
+    // Cifrado de extremo a extremo
 
     /**
      * Datos autenticados: vinculan el cifrado a la versión, al emisor y al
@@ -143,7 +123,7 @@ object CryptoUtils {
         }
     }
 
-    // ── Firma Ed25519 (autenticación del emisor) ─────────────────────
+    // Firma Ed25519 (autenticación del emisor)
 
     fun sign(privKey: PrivKey, data: ByteArray): String =
         toB64(privKey.sign(data))
@@ -171,7 +151,7 @@ object CryptoUtils {
         return pub
     }
 
-    // ── Primitivas internas ──────────────────────────────────────────
+    // Primitivas internas
 
     private fun epochBytes(epoch: Int): ByteArray = ByteBuffer.allocate(EPOCH_LEN).putInt(epoch).array()
 

@@ -2,7 +2,6 @@ package com.alberto.medp2p_poc.data.model
 
 import java.text.Normalizer
 
-// ══════════════════════════════════════════════════════════════════════
 // Verificación del fármaco al administrar.
 //
 // Antes de registrar una toma, el cuidador puede escanear la caja que tiene
@@ -11,7 +10,6 @@ import java.text.Normalizer
 // devuelve el nombre comercial completo ("PARACETAMOL CINFA 500 mg
 // comprimidos EFG") y la pauta suele tener solo el principio activo o la
 // marca, así que basta con que una palabra significativa coincida.
-// ══════════════════════════════════════════════════════════════════════
 object VerificacionMedicamento {
 
     private val vacias = setOf("comprimidos", "comprimido", "capsulas", "capsula", "sobres", "solucion",

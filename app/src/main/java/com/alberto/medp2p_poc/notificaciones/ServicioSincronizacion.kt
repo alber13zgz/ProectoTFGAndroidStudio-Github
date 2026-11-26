@@ -16,21 +16,10 @@ import androidx.core.content.ContextCompat
 import com.alberto.medp2p_poc.MainActivity
 import com.alberto.medp2p_poc.R
 
-// ══════════════════════════════════════════════════════════════════════
-// Servicio en primer plano mientras la sesión está abierta.
-//
-// Android cierra los procesos en segundo plano (y algunos fabricantes, como
-// ColorOS, de forma muy agresiva). El móvil del paciente es el punto de
-// encuentro de sus cuidadores, así que si su app se cierra nadie recibe las
-// tomas de los demás. Con este servicio el proceso sigue vivo con la pantalla
-// apagada y el nodo P2P (P2PMessagingService) sigue recibiendo y reenviando.
-//
-// La notificación permanente no muestra ningún dato de salud.
-//
-// Lo que NO resuelve: tras reiniciar el móvil las claves están cifradas con la
-// contraseña, así que hasta que alguien inicia sesión no se puede descifrar
-// nada. En ese caso solo se avisa (avisarInicioSesion) de que hay que entrar.
-// ══════════════════════════════════════════════════════════════════════
+// Servicio en primer plano mientras la sesión está abierta, para que Android no
+// cierre el proceso y el móvil del paciente siga recibiendo y reenviando con la
+// pantalla apagada. Tras reiniciar no puede descifrar nada hasta que alguien
+// inicie sesión, así que solo avisa con una notificación.
 class ServicioSincronizacion : Service() {
 
     companion object {

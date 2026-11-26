@@ -126,9 +126,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     val currentOwnerPeerId: String get() = _dashboard.value.ownerPeerId
     private val esCuidador: Boolean get() = _dashboard.value.role == UserRole.CUIDADOR
 
-    // ══════════════════════════════════════════════════════════════
     // Arranque
-    // ══════════════════════════════════════════════════════════════
 
     fun initialize(session: UserSession) {
         storedPrivateKey = KeyVaultManager(getApplication()).retrievePrivateKey()
@@ -214,7 +212,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
                     connectionStatus = ConnectionStatus.Connected,
                     lastSyncTimestamp = System.currentTimeMillis())
             } catch (e: Exception) {
-                Log.e(TAG, "❌ Error arrancando el nodo: ${e.message}")
+                Log.e(TAG, "Error arrancando el nodo: ${e.message}")
                 _dashboard.value = _dashboard.value.copy(connectionStatus = ConnectionStatus.Error(
                     "Sin conexión con el servidor. La app funciona en modo local y enviará los cambios al reconectar."))
             }
@@ -226,9 +224,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         startP2PNode()
     }
 
-    // ══════════════════════════════════════════════════════════════
     // Vinculación
-    // ══════════════════════════════════════════════════════════════
 
     /**
      * PACIENTE: genera un código de vinculación de un solo uso (válido 15 min)
@@ -342,9 +338,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // ══════════════════════════════════════════════════════════════
     // Pautas, tomas y eventos
-    // ══════════════════════════════════════════════════════════════
 
     fun crearPauta(patientPeerId: String, medicacion: String, dosis: String,
                    intervaloHoras: Int, fechaInicio: Long, fechaFin: Long) {
@@ -425,9 +419,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // ══════════════════════════════════════════════════════════════
     // Notas
-    // ══════════════════════════════════════════════════════════════
 
     /** Envía una nota libre a [destPeerId] sobre el paciente [pacientePeerId]. */
     fun enviarNota(destPeerId: String, pacientePeerId: String, texto: String) {
@@ -438,9 +430,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // ══════════════════════════════════════════════════════════════
     // Perfil
-    // ══════════════════════════════════════════════════════════════
 
     fun updateProfile(newName: String, newPhotoUri: String) {
         if (newName.isBlank()) return
@@ -480,9 +470,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // ══════════════════════════════════════════════════════════════
     // Mediciones (validación)
-    // ══════════════════════════════════════════════════════════════
 
     fun resumenMedidas(): List<RegistroMedidas.Resumen> = RegistroMedidas.resumen(getApplication())
     fun ficheroMedidas(): File = RegistroMedidas.fichero(getApplication())
@@ -509,9 +497,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // ══════════════════════════════════════════════════════════════
     // Cierre y borrado de la cuenta
-    // ══════════════════════════════════════════════════════════════
 
     override fun onCleared() {
         super.onCleared()
@@ -547,9 +533,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // ══════════════════════════════════════════════════════════════
     // Escaneo de medicamentos (caché local + API CIMA de la AEMPS)
-    // ══════════════════════════════════════════════════════════════
 
     /**
      * Nombre del medicamento de un código de barras (EAN). Primero la caché

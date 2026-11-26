@@ -128,7 +128,7 @@ fun ClinicalAppNavigation(
                     )
                 },
                 navigationIcon = {
-                    // ── Avatar reactivo: foto si existe, iniciales si no ──
+                    // Avatar reactivo: foto si existe, iniciales si no
                     Box(
                         modifier = Modifier
                             .padding(start = 12.dp)

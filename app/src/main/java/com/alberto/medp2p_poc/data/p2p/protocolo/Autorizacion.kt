@@ -3,13 +3,11 @@ package com.alberto.medp2p_poc.data.p2p.protocolo
 import com.alberto.medp2p_poc.data.p2p.EncryptionKeyBundle
 import com.alberto.medp2p_poc.data.p2p.RegistroFirmado
 
-// ══════════════════════════════════════════════════════════════════════
 // Autorización de cada mensaje recibido. Ocultar botones en la interfaz no
 // basta: un dispositivo malicioso puede construir mensajes a mano. Por eso,
 // tras verificar la firma y descifrar, el receptor comprueba que el emisor
 // tiene un vínculo que le permite hacer esa acción. Cada función devuelve el
 // motivo del rechazo, o null si el mensaje está autorizado.
-// ══════════════════════════════════════════════════════════════════════
 
 /** Vínculos registrados en la base de datos local de este dispositivo. */
 interface Vinculos {

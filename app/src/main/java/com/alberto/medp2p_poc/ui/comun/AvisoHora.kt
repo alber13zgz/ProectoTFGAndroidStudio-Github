@@ -32,14 +32,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
-// ════════════════════════════════════════════════════════════════════
 // Aviso de hora no automática.
 //
 // Cada sobre lleva la hora del emisor y el receptor rechaza los que
 // vienen más de 5 minutos "del futuro" (protección frente a repeticiones).
 // Si el reloj de un móvil está muy adelantado, sus registros se
 // rechazarían, así que se avisa cuando la hora no es automática.
-// ════════════════════════════════════════════════════════════════════
 
 fun horaAutomatica(ctx: Context): Boolean = runCatching {
     Settings.Global.getInt(ctx.contentResolver, Settings.Global.AUTO_TIME) == 1

@@ -3,7 +3,6 @@ package com.alberto.medp2p_poc.data.p2p
 import io.libp2p.core.crypto.PrivKey
 import kotlinx.serialization.Serializable
 
-// ══════════════════════════════════════════════════════════════════════
 // Clave de cifrado X25519 publicada por un dispositivo, FIRMADA con su
 // identidad Ed25519. Así cualquier par puede comprobar que la clave
 // pertenece de verdad a ese PeerId, aunque le llegue a través del relay.
@@ -11,7 +10,6 @@ import kotlinx.serialization.Serializable
 // La época (epoch) crece en cada renovación: un par solo acepta una clave
 // de época mayor que la que ya conoce (no se puede "volver atrás" a una
 // clave antigua aunque esté bien firmada).
-// ══════════════════════════════════════════════════════════════════════
 @Serializable
 data class EncryptionKeyBundle(
     val peerId: String,     // identidad dueña de la clave

@@ -10,21 +10,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// ══════════════════════════════════════════════════════════════════════
-// Mediciones de rendimiento para la validación (capítulo 6).
-//
-// Cada medida se guarda en el fichero medidas/medidas.csv (almacenamiento
-// privado de la app) con el modelo del móvil, la versión de Android y el tipo de red,
-// y se puede exportar desde el perfil. Medidas:
-//   - ida_y_vuelta:  desde que se envía un sobre hasta recibir su acuse
-//                    firmado (mismo reloj: no depende de la hora de otro móvil).
-//   - replicacion:   desde que un cuidador registró una toma o una pauta hasta
-//                    que la recibe otro cuidador a través del paciente
-//                    (dos relojes distintos: los móviles sincronizan su hora
-//                    por red, así que el error es pequeño).
-//   - vaciado_cola:  desde que se recupera la conexión con el relay hasta que
-//                    la cola de envío queda vacía (incluye cuántos mensajes).
-// ══════════════════════════════════════════════════════════════════════
+// Mediciones de rendimiento (capítulo 6 de la memoria), guardadas en medidas/medidas.csv
+// con el modelo, la versión de Android y el tipo de red. Se exportan desde el perfil.
+// Medidas: ida_y_vuelta (envío hasta el acuse firmado), replicacion (desde que un
+// cuidador registra hasta que otro lo recibe) y vaciado_cola (tras reconectar).
 object RegistroMedidas {
 
     const val IDA_Y_VUELTA = "ida_y_vuelta"

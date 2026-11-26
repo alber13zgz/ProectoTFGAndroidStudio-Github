@@ -3,7 +3,6 @@ package com.alberto.medp2p_poc.data.model
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
-// ══════════════════════════════════════════════════════════════════════
 // Modelo clínico de la aplicación. Vocabulario único en todo el código,
 // la base de datos y el protocolo:
 //   - paciente: persona que recibe la medicación.
@@ -12,7 +11,6 @@ import java.util.UUID
 //   - toma:     una dosis administrada, asociada a la dosis prevista de su pauta.
 //   - evento:   cambio posterior sobre una pauta o una toma (suspender o
 //               anular). Nunca se borra ni se modifica nada: se añade un evento.
-// ══════════════════════════════════════════════════════════════════════
 
 @Serializable
 data class Pauta(

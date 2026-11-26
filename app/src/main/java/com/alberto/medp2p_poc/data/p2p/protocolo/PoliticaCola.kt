@@ -1,20 +1,9 @@
 package com.alberto.medp2p_poc.data.p2p.protocolo
 
-// ══════════════════════════════════════════════════════════════════════
-// Política de la cola de envío (tabla cola_envio). Todo mensaje se guarda
-// en local ANTES de enviarse y se reintenta hasta recibir un acuse firmado.
-//
-//   - ACK firmado            → ENTREGADO (no se vuelve a enviar).
-//   - REJECTED / sin clave   → RECHAZADO (no tiene sentido reintentarlo).
-//   - PEER_OFFLINE, STALE_KEY, error de red o respuesta sin verificar
-//                            → sigue PENDIENTE y se reintenta más tarde.
-//
-// Los mensajes se envían en el orden en que se crearon. Si un destinatario
-// no está disponible, se saltan sus siguientes mensajes en esa vuelta para
-// que no le lleguen desordenados (por ejemplo, una toma antes que su pauta).
-// Un mensaje con más de 29 días se da por caducado: el receptor lo
-// rechazaría igualmente al pasar de los 30 días de validez.
-// ══════════════════════════════════════════════════════════════════════
+// Política de la cola de envío: un mensaje se da por entregado con un ACK firmado,
+// se descarta si se rechaza y en el resto de casos se reintenta más tarde.
+// Se envían por orden de creación; si un destino no está disponible se saltan sus
+// siguientes mensajes para que no le lleguen desordenados. Caducan a los 29 días.
 
 data class MensajePendiente(
     val msgId: String,

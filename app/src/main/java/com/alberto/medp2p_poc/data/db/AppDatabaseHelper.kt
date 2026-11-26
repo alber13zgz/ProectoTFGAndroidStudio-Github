@@ -17,27 +17,9 @@ import com.alberto.medp2p_poc.data.security.CajaFuerte
 import net.sqlcipher.database.SQLiteDatabase
 import net.sqlcipher.database.SQLiteOpenHelper
 
-// ════════════════════════════════════════════════════════════════════
-// Base de datos local de cada dispositivo (SQLCipher, AES-256).
-//
-// Su clave son 32 bytes aleatorios guardados en CajaFuerte, que solo se
-// pueden leer tras el login (contraseña + Android Keystore). Hay una única
-// instancia en toda la app (get), para poder cerrarla al borrar la cuenta.
-//
-// Tablas:
-//   perfil               usuario de este dispositivo (nombre, rol, foto, alergias)
-//   paciente_vinculado   [cuidador] sus pacientes y la última sincronización
-//   cuidador_vinculado   [paciente] sus cuidadores: decide quién está autorizado
-//   pauta                tratamientos, con la firma de quien los creó
-//   toma                 dosis administradas, con su dosis prevista y la firma de su autor
-//   evento_clinico       suspensiones de pautas y anulaciones de tomas (append-only)
-//   nota_clinica         notas libres entre dispositivos vinculados
-//   medicamento          caché local código de barras → nombre comercial
-//   clave_par            clave pública de cifrado X25519 de cada dispositivo vinculado
-//   codigo_vinculacion   códigos de un solo uso de los QR del paciente
-//   mensaje_recibido     identificadores ya procesados (repeticiones)
-//   cola_envio           mensajes pendientes de enviar (offline-first)
-// ════════════════════════════════════════════════════════════════════
+// Base de datos local cifrada con SQLCipher. Su clave son 32 bytes aleatorios
+// guardados en CajaFuerte, así que solo se abre tras iniciar sesión.
+// Hay una única instancia (get) para poder cerrarla al borrar la cuenta.
 
 class AppDatabaseHelper private constructor(private val context: Context) :
     SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
@@ -213,7 +195,7 @@ class AppDatabaseHelper private constructor(private val context: Context) :
             db.execSQL("ALTER TABLE paciente_vinculado ADD COLUMN pendiente INTEGER NOT NULL DEFAULT 0")
     }
 
-    // ── Utilidades ──────────────────────────────────────────────────
+    // Utilidades
 
     private inline fun <T> consulta(sql: String, args: Array<String>, fila: (Cursor) -> T): List<T> {
         val c = db().rawQuery(sql, args)
@@ -227,7 +209,7 @@ class AppDatabaseHelper private constructor(private val context: Context) :
 
     private fun Cursor.textoONull(i: Int): String? = if (isNull(i)) null else getString(i)
 
-    // ══ PERFIL ════════════════════════════════════════════════════
+    // Perfil
 
     fun insertarPerfil(peerId: String, nombre: String, rol: String) {
         val ahora = System.currentTimeMillis()
@@ -250,7 +232,7 @@ class AppDatabaseHelper private constructor(private val context: Context) :
     fun actualizarUltimoAcceso(peerId: String) =
         db().execSQL("UPDATE perfil SET ultimoAcceso = ? WHERE peerId = ?", arrayOf(System.currentTimeMillis(), peerId))
 
-    // ══ PACIENTES DEL CUIDADOR (paciente_vinculado) ═══════════════
+    // Pacientes del cuidador (paciente_vinculado)
 
     fun insertarPaciente(p: Patient, ownerPeerId: String) {
         db().execSQL(
@@ -334,7 +316,7 @@ class AppDatabaseHelper private constructor(private val context: Context) :
         "UPDATE paciente_vinculado SET ultimaSincronizacion = ? WHERE ownerPeerId = ? AND peerId = ?",
         arrayOf(timestamp, ownerPeerId, peerId))
 
-    // ══ CUIDADORES DEL PACIENTE (cuidador_vinculado) ══════════════
+    // Cuidadores del paciente (cuidador_vinculado)
 
     fun guardarCuidadorVinculado(ownerPeerId: String, peerId: String, nombre: String) = db().execSQL(
         "INSERT OR REPLACE INTO cuidador_vinculado (ownerPeerId, peerId, nombre, vinculadoEn) VALUES (?, ?, ?, ?)",
@@ -350,7 +332,7 @@ class AppDatabaseHelper private constructor(private val context: Context) :
         if (revocarClave) borrarClavePar(ownerPeerId, peerId)
     }
 
-    // ══ AUTORIZACIÓN Y REPETICIONES ═══════════════════════════════
+    // Autorización y repeticiones
 
     fun esCuidadorVinculado(ownerPeerId: String, peerId: String): Boolean =
         existe("SELECT 1 FROM cuidador_vinculado WHERE ownerPeerId = ? AND peerId = ?", arrayOf(ownerPeerId, peerId))
@@ -390,7 +372,7 @@ class AppDatabaseHelper private constructor(private val context: Context) :
     fun purgarMensajesRecibidos(anterioresA: Long) =
         db().execSQL("DELETE FROM mensaje_recibido WHERE receivedAt < ?", arrayOf(anterioresA))
 
-    // ══ CLAVES DE CIFRADO DE LOS PARES (clave_par) ════════════════
+    // Claves de cifrado de los pares (clave_par)
 
     fun obtenerClavePar(ownerPeerId: String, peerId: String): Pair<Int, String>? = consulta(
         "SELECT epoch, encPublicKey FROM clave_par WHERE ownerPeerId = ? AND peerId = ?",
@@ -423,7 +405,7 @@ class AppDatabaseHelper private constructor(private val context: Context) :
     fun borrarClavePar(ownerPeerId: String, peerId: String) =
         db().execSQL("DELETE FROM clave_par WHERE ownerPeerId = ? AND peerId = ?", arrayOf(ownerPeerId, peerId))
 
-    // ══ CÓDIGOS DE VINCULACIÓN ════════════════════════════════════
+    // Códigos de vinculación
 
     fun guardarCodigoVinculacion(ownerPeerId: String, token: String, expiresAt: Long) {
         db().execSQL("DELETE FROM codigo_vinculacion WHERE expiresAt < ?", arrayOf(System.currentTimeMillis()))
@@ -436,7 +418,7 @@ class AppDatabaseHelper private constructor(private val context: Context) :
         db().delete("codigo_vinculacion", "token = ? AND ownerPeerId = ? AND expiresAt >= ?",
             arrayOf(token, ownerPeerId, ahora.toString())) == 1
 
-    // ══ COLA DE ENVÍO (cola_envio) ════════════════════════════════
+    // Cola de envío (cola_envio)
 
     data class MensajeCola(val msgId: String, val destPeerId: String, val tipoMensaje: String,
                            val contenido: String, val creadoEn: Long)
@@ -482,7 +464,7 @@ class AppDatabaseHelper private constructor(private val context: Context) :
            WHERE ownerPeerId = ? AND destPeerId = ? AND estado = 'PENDIENTE'""",
         arrayOf(System.currentTimeMillis(), ownerPeerId, destPeerId))
 
-    // ══ PAUTAS, TOMAS Y EVENTOS (firmados por su autor) ═══════════
+    // Pautas, tomas y eventos (firmados por su autor)
 
     /** Append-only: un registro ya guardado (mismo id) nunca se sobrescribe. */
     fun insertarPauta(p: Pauta, contenidoFirmado: String, firma: String) = db().execSQL(
@@ -676,7 +658,7 @@ class AppDatabaseHelper private constructor(private val context: Context) :
             c.getString(10), c.getString(11), c.getLong(12), !c.isNull(13), c.getString(14))
     }
 
-    // ══ NOTAS CLÍNICAS ════════════════════════════════════════════
+    // Notas clínicas
 
     fun guardarNota(n: NotaClinica, ownerPeerId: String) = db().execSQL(
         """INSERT OR IGNORE INTO nota_clinica (id, ownerPeerId, pacientePeerId, texto, timestamp, esMia, autorNombre)
@@ -690,7 +672,7 @@ class AppDatabaseHelper private constructor(private val context: Context) :
         NotaClinica(it.getString(0), it.getString(1), it.getString(2), it.getLong(3), it.getInt(4) == 1, it.getString(5))
     }
 
-    // ══ CACHÉ DE MEDICAMENTOS (código de barras → nombre) ═════════
+    // Caché de medicamentos (código de barras → nombre)
 
     fun obtenerNombreMedicamentoLocal(codigoBarras: String): String? = consulta(
         "SELECT nombre FROM medicamento WHERE codigoBarras = ?", arrayOf(codigoBarras)) { it.getString(0) }.firstOrNull()

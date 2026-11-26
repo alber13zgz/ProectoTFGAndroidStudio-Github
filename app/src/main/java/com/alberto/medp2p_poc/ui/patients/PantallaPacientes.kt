@@ -358,7 +358,7 @@ private fun PatientCard(
         patient.avatarColorIndex.coerceIn(0, PatColors.AvatarPalette.lastIndex)
     ]
 
-    // ── Foto del paciente: real si existe, iniciales si no ──
+    // Foto del paciente: real si existe, iniciales si no
     val patientBitmap = remember(patient.photoUri) {
         if (patient.photoUri.isNotBlank())
             try { android.graphics.BitmapFactory.decodeFile(patient.photoUri) }

@@ -123,7 +123,7 @@ fun PatientDashboardScreen(
                 Text("Compartir mi código con un cuidador", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
 
-            // ══ SECCIÓN 1: MI PERFIL ══
+            // Sección 1: mi perfil
             SectionCard(Icons.Outlined.Person, "Mi perfil", PatDashColors.BlueBg, PatDashColors.PrimaryBlue) {
                 ProfileRow("Nombre", data.displayName.ifBlank { "Sin nombre" }, Icons.Outlined.Person)
                 Spacer(Modifier.height(12.dp))
@@ -141,7 +141,7 @@ fun PatientDashboardScreen(
                 }
             }
 
-            // ══ SECCIÓN 2: MIS CUIDADORES (el paciente decide quién está autorizado) ══
+            // Sección 2: mis cuidadores (el paciente decide quién está autorizado)
             SectionCard(Icons.Outlined.Groups, "Mis cuidadores", PatDashColors.AccentMintBg, PatDashColors.AccentMint) {
                 if (cuidadores.isEmpty()) {
                     EmptyStateBox(Icons.Outlined.Groups,
@@ -181,7 +181,7 @@ fun PatientDashboardScreen(
                 }
             }
 
-            // ══ SECCIÓN 3: MI MEDICACIÓN ══
+            // Sección 3: mi medicación
             SectionCard(Icons.Outlined.Medication, "Mi medicación", PatDashColors.PurpleBg, PatDashColors.Purple) {
                 if (pautasPaciente.isEmpty()) {
                     EmptyStateBox(Icons.Outlined.Medication, "Sin medicación asignada",

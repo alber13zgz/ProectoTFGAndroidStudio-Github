@@ -26,11 +26,9 @@ sealed class AuthUiState {
     data class Error(val userMessage: String, val previousState: AuthUiState) : AuthUiState()
 }
 
-// ══════════════════════════════════════════════════════════════════════
 // Registro, inicio y cierre de sesión. No se guarda ningún hash de la
 // contraseña: la contraseña deriva la clave que abre la caja fuerte
 // (CajaFuerte), así que es correcta si y solo si la caja se abre.
-// ══════════════════════════════════════════════════════════════════════
 class AuthViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow<AuthUiState>(AuthUiState.CheckingLocalProfile)
@@ -69,10 +67,10 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                 AppDatabaseHelper.borrar(app)
                 val perfil = CajaFuerte.crear(app, displayName.trim(), role, clave)
                 AppDatabaseHelper.get(app).insertarPerfil(perfil.peerId, perfil.nombre, perfil.rol.name)
-                Log.d(TAG, "✅ Registro completado. PeerId=${perfil.peerId}")
+                Log.d(TAG, "Registro completado. PeerId=${perfil.peerId}")
                 _uiState.value = AuthUiState.Authenticated(UserSession(perfil.peerId, perfil.nombre, perfil.rol))
             } catch (e: Exception) {
-                Log.e(TAG, "❌ Error en registro: ${e.stackTraceToString()}")
+                Log.e(TAG, "Error en registro: ${e.stackTraceToString()}")
                 CajaFuerte.borrar(app)
                 AppDatabaseHelper.borrar(app)
                 _uiState.value = AuthUiState.Error("No se pudo crear tu perfil. Inténtalo de nuevo.", anterior)
@@ -114,10 +112,10 @@ class AuthViewModel(application: Application) : AndroidViewModel(application) {
                     photoUri    = local?.fotoUri.orEmpty(),
                     lastLoginAt = local?.ultimoAcceso?.takeIf { it > 0 } ?: System.currentTimeMillis()
                 )
-                Log.d(TAG, "✅ Sesión iniciada: ${session.displayName}")
+                Log.d(TAG, "Sesión iniciada: ${session.displayName}")
                 _uiState.value = AuthUiState.Authenticated(session)
             } catch (e: Exception) {
-                Log.e(TAG, "❌ Error en login: ${e.message}")
+                Log.e(TAG, "Error en login: ${e.message}")
                 CajaFuerte.bloquear()
                 _uiState.value = AuthUiState.Error("Error al abrir tus datos.", actual)
             } finally {

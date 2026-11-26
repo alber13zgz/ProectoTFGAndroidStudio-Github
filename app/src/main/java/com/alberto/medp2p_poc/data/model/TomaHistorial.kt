@@ -1,9 +1,7 @@
 package com.alberto.medp2p_poc.data.model
 
-// ══════════════════════════════════════════════════════════════════════
 // Historial de tomas (RF-08): una fila por dosis administrada, con quién
 // la administró, si se anuló después y si coincide con otra de la misma pauta.
-// ══════════════════════════════════════════════════════════════════════
 data class TomaHistorial(
     val id: String,
     val pautaId: String,

@@ -3,20 +3,10 @@ package com.alberto.medp2p_poc.data.p2p
 import io.libp2p.core.PeerId
 import java.security.SecureRandom
 
-// ══════════════════════════════════════════════════════════════════════
-// Código de vinculación de un solo uso que el paciente muestra en su QR:
-//
-//     "<PeerId>#<token>#<época>#<clave de cifrado X25519>"
-//
-//   - El PeerId identifica al paciente y contiene su clave pública Ed25519.
-//   - La clave de cifrado (y su época) llegan por un canal físico (la
-//     pantalla del paciente), así que el cuidador la obtiene auténtica sin
-//     depender del relay.
-//   - El token (128 bits aleatorios, caduca a los 15 min, un solo uso)
-//     demuestra al paciente que quien pide la vinculación ha visto el QR
-//     en persona. Sin él, conocer el PeerId (que el relay ve en claro para
-//     enrutar) no basta para vincularse.
-// ══════════════════════════════════════════════════════════════════════
+// Código de vinculación del QR: "<PeerId>#<token>#<época>#<clave X25519>".
+// El token (128 bits, un solo uso, caduca a los 15 min) demuestra que quien pide
+// la vinculación ha visto el QR en persona; la clave de cifrado llega por ese
+// mismo canal físico, sin pasar por el relay.
 object PairingCode {
 
     const val VALIDEZ_MS = 15L * 60 * 1000

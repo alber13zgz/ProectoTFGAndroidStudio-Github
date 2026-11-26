@@ -8,7 +8,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-// ──────────────────────────────────────────────────────────────────────
 // Acceso a las claves criptográficas del dispositivo. Todas viven cifradas
 // en CajaFuerte (contraseña + Android Keystore); esta clase solo ofrece
 // las operaciones que necesita el resto de la app:
@@ -16,7 +15,6 @@ import kotlinx.serialization.json.Json
 //   - claves de cifrado X25519 por épocas (renovación manual y política de
 //     conservación de las anteriores, PoliticaRetencion).
 // Requiere la sesión abierta (login con contraseña).
-// ──────────────────────────────────────────────────────────────────────
 class KeyVaultManager(context: Context) {
 
     private val ctx = context.applicationContext
@@ -32,7 +30,7 @@ class KeyVaultManager(context: Context) {
         .onFailure { Log.e(TAG, "Identidad no disponible: ${it.message}") }
         .getOrNull()
 
-    // ══ CLAVES DE CIFRADO X25519 (rotables por época) ═══════════════
+    // Claves de cifrado X25519 (rotables por época)
 
     @Serializable
     private data class StoredEncKey(val epoch: Int, val priv: String, val pub: String, val createdAt: Long)

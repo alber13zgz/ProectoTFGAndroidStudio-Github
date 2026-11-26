@@ -1,17 +1,9 @@
 package com.alberto.medp2p_poc.data.model
 
-// ══════════════════════════════════════════════════════════════════════
-// Identificador común de la toma programada.
-//
-// Cada pauta define una serie de dosis previstas: fechaInicio + k · intervalo.
-// Una toma se asocia a la hora prevista de su dosis (dosisProgramada), que
-// todos los dispositivos calculan igual a partir de la pauta. Así, si dos
-// cuidadores registran la misma dosis, ambas tomas comparten el par
-// (pautaId, dosisProgramada) y el conflicto se detecta de forma exacta.
-//
-// Se admite registrar una dosis un poco antes de su hora (tolerancia: una
-// hora o un cuarto del intervalo, lo que sea menor).
-// ══════════════════════════════════════════════════════════════════════
+// Identificador común de cada dosis prevista: fechaInicio + k · intervalo. Dos tomas
+// de la misma dosis comparten (pautaId, dosisProgramada), así que el duplicado se
+// detecta de forma exacta. Se puede registrar hasta una hora antes (o un cuarto del
+// intervalo, si es menor).
 object DosisProgramada {
 
     private const val HORA_MS = 3_600_000L

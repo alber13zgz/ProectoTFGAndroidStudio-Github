@@ -17,21 +17,10 @@ import androidx.core.content.ContextCompat
 import com.alberto.medp2p_poc.MainActivity
 import com.alberto.medp2p_poc.R
 
-// ══════════════════════════════════════════════════════════════════════
-// Recordatorios locales de las dosis previstas.
-//
-// Tienen que sonar aunque la app esté cerrada y la sesión bloqueada, cuando
-// la base de datos cifrada no se puede abrir. Por eso, cada vez que cambian
-// los datos (con la sesión abierta) se calculan las horas de las próximas
-// dosis sin registrar y se guardan SOLO esas horas, sin medicamento ni
-// paciente. La notificación es genérica ("hay una dosis prevista"): en la
-// pantalla de bloqueo no aparece ningún dato de salud (privacidad desde el
-// diseño). Todo es local: no interviene ningún servidor de notificaciones.
-//
-// Se programa una única alarma, la de la próxima hora; al sonar, se muestra
-// la notificación y se programa la siguiente. Tras reiniciar el móvil se
-// vuelve a programar (RECEIVE_BOOT_COMPLETED).
-// ══════════════════════════════════════════════════════════════════════
+// Recordatorios locales de las dosis previstas. Como deben sonar con la sesión
+// cerrada (sin poder abrir la base de datos), con la sesión abierta se guardan solo
+// las horas de las próximas dosis, sin datos de salud, y se programa una alarma
+// para la siguiente. La notificación es genérica.
 object Recordatorios {
 
     private const val TAG = "P2P_RECORDATORIOS"

@@ -62,7 +62,6 @@ class PatientsViewModel(application: Application) : AndroidViewModel(application
                 val patients = dbHelper.obtenerPacientes(ownerPeerId)
                 allPatients  = patients
                 applyFilters()
-                Log.d(TAG, "Cargados ${patients.size} pacientes para owner=$ownerPeerId")
             } catch (e: Exception) {
                 Log.e(TAG, "Error cargando pacientes: ${e.message}")
                 _uiState.value = _uiState.value.copy(isLoading = false)

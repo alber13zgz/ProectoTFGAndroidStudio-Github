@@ -42,11 +42,3 @@ object ValidadorSobres {
                 acuse.signature
             )
 }
-
-/** Registro de identificadores ya procesados (tabla mensaje_recibido). */
-interface RegistroRecibidos {
-    /** Guarda el msgId; devuelve false si ya estaba (el mensaje es una repetición). */
-    fun registrar(msgId: String, emisor: String, ahora: Long): Boolean
-    /** Libera un msgId cuyo procesamiento falló, para reevaluar un reenvío legítimo. */
-    fun olvidar(msgId: String)
-}

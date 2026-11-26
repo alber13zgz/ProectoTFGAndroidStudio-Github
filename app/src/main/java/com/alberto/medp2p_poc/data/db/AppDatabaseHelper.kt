@@ -387,9 +387,6 @@ class AppDatabaseHelper private constructor(private val context: Context) :
         return db().insertWithOnConflict("mensaje_recibido", null, values, SQLiteDatabase.CONFLICT_IGNORE) != -1L
     }
 
-    fun olvidarMensajeRecibido(msgId: String) =
-        db().execSQL("DELETE FROM mensaje_recibido WHERE msgId = ?", arrayOf(msgId))
-
     fun purgarMensajesRecibidos(anterioresA: Long) =
         db().execSQL("DELETE FROM mensaje_recibido WHERE receivedAt < ?", arrayOf(anterioresA))
 

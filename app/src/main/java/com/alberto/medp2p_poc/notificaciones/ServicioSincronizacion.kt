@@ -50,12 +50,10 @@ class ServicioSincronizacion : Service() {
         }
 
         private fun crearCanal(ctx: Context) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                ctx.getSystemService(NotificationManager::class.java).createNotificationChannel(
-                    NotificationChannel(CANAL, "Sincronización", NotificationManager.IMPORTANCE_LOW).apply {
-                        description = "Mantiene la sincronización con los demás dispositivos"
-                    })
-            }
+            ctx.getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(CANAL, "Sincronización", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Mantiene la sincronización con los demás dispositivos"
+                })
         }
 
         private fun abrirApp(ctx: Context): PendingIntent = PendingIntent.getActivity(

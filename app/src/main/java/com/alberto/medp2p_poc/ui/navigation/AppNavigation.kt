@@ -175,7 +175,7 @@ fun ClinicalAppNavigation(
                     viewModel            = dashboardViewModel,
                     onNavigateToPatients = { navController.navigate("patients") { launchSingleTop = true } },
                     onNavigateToProfile  = { navController.navigate("profile_edit") { launchSingleTop = true } },
-                    onNavigateToAlertas  = { navController.navigate("alertas_pendientes") { launchSingleTop = true } }  // ← añadir
+                    onNavigateToAlertas  = { navController.navigate("alertas_pendientes") { launchSingleTop = true } }
                 )
             }
 

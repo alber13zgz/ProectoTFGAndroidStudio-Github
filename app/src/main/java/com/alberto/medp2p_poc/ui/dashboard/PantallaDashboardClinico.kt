@@ -654,7 +654,7 @@ internal fun AlertaMedicacionCard(
     val alcance = rememberCoroutineScope()
     var showConfirmDialog by remember { mutableStateOf(false) }
 
-    // <-- NUEVO: Estados para el formulario opcional
+    // Formulario clínico opcional
     var temperaturaText by remember { mutableStateOf("") }
     var notasText by remember { mutableStateOf("") }
     val posiblesSintomas = listOf("Dolor de garganta", "Dolor de cabeza", "Tos", "Afonía", "Cansancio", "Diarrea", "Vómitos")
@@ -727,7 +727,7 @@ internal fun AlertaMedicacionCard(
                 Text("Registrar toma", fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
             },
-            // <-- NUEVO: Formulario clínico en el Dialog
+            // Formulario clínico dentro del diálogo
             text = {
                 Column(
                     modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -864,7 +864,7 @@ private fun formatTimestamp(timestamp: Long): String {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NuevaPautaBottomSheet(
-    viewModel: DashboardViewModel, // <-- Recibimos el ViewModel
+    viewModel: DashboardViewModel,
     pacientes: List<com.alberto.medp2p_poc.data.model.Patient>,
     onDismiss: () -> Unit,
     onConfirm: (patientPeerId: String, medicacion: String, dosis: String, frecuencia: Int, fechaInicio: Long, fechaFin: Long) -> Unit

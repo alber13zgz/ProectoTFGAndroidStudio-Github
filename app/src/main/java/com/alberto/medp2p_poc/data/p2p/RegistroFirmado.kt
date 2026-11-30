@@ -3,7 +3,7 @@ package com.alberto.medp2p_poc.data.p2p
 import io.libp2p.core.crypto.PrivKey
 import kotlinx.serialization.Serializable
 
-// Registro clínico (pauta, toma o evento) FIRMADO POR SU AUTOR.
+// Registro (pauta, toma o evento) FIRMADO POR SU AUTOR.
 //
 // La firma del sobre solo autentica a quien lo envía en ese salto. Cuando el
 // dispositivo del paciente reenvía una pauta, una toma o un evento a los demás

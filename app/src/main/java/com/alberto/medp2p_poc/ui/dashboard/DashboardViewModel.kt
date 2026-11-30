@@ -87,7 +87,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     private val _alertasPendientes = MutableStateFlow<List<AlertaDosis>>(emptyList())
     val alertasPendientes: StateFlow<List<AlertaDosis>> = _alertasPendientes.asStateFlow()
 
-    /** Dosis previstas registradas dos veces en las últimas 48 h (posible sobredosificación). */
+    /** Dosis previstas registradas dos veces en las últimas 48 h (posible dosis duplicada). */
     private val _conflictosDosis = MutableStateFlow<List<ConflictoDosis>>(emptyList())
     val conflictosDosis: StateFlow<List<ConflictoDosis>> = _conflictosDosis.asStateFlow()
 
@@ -294,7 +294,7 @@ class DashboardViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /**
-     * CUIDADOR: deja de atender a un paciente. Se borra ya del directorio local y
+     * CUIDADOR: se desvincula de un paciente. Se borra ya del directorio local y
      * se encola el aviso para que el paciente revoque su autorización; si no está
      * conectado, le llega al volver. La clave del paciente se borra al confirmarse.
      */

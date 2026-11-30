@@ -103,7 +103,7 @@ fun PantallaPacientes(
     Scaffold(
         /*topBar = {
             TopAppBar(
-                title = //{ Text("Mis Pacientes", fontWeight = FontWeight.Bold) } // ,
+                title = //{ Text("Pacientes vinculados", fontWeight = FontWeight.Bold) } // ,
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.Outlined.ArrowBack, contentDescription = "Volver")
@@ -270,7 +270,7 @@ private fun PatientListHeader(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically) {
             Column {
-                Text("Mis pacientes", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Text("Pacientes vinculados", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 Text(
                     "$totalCount vinculados" + if (searchQuery.isNotEmpty()) " · $filteredCount resultados" else "",
                     fontSize = 13.sp, color = Color.White.copy(alpha = 0.7f)
@@ -465,7 +465,7 @@ private fun PatientCard(
             onDismissRequest = { showDeleteConfirm = false },
             icon = { Icon(Icons.Outlined.Warning, null, tint = PatColors.ErrorRed) },
             title = { Text("Desvincular paciente", fontWeight = FontWeight.Bold) },
-            text  = { Text("Dejarás de atender a este paciente: se borra de tu lista junto con sus pautas, tomas y notas de este móvil, y su móvil dejará de aceptar tus registros en cuanto reciba el aviso. Su historial se conserva en el móvil del paciente.",
+            text  = { Text("Dejarás de estar vinculado a este paciente: se borra de tu lista junto con sus pautas, tomas y notas de este móvil, y su móvil dejará de aceptar tus registros en cuanto reciba el aviso. Su historial se conserva en el móvil del paciente.",
                 fontSize = 14.sp, color = PatColors.TextSecondary) },
             confirmButton = {
                 Button(onClick = { onDelete(); showDeleteConfirm = false },
@@ -488,7 +488,6 @@ private fun LinkPatientDialog(
 ) {
     var name     by remember { mutableStateOf("") }
     var code     by remember(initialPeerId) { mutableStateOf(initialPeerId) }
-    var allergies by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -516,15 +515,10 @@ private fun LinkPatientDialog(
                     leadingIcon = { Icon(Icons.Outlined.QrCodeScanner, null, tint = PatColors.PrimaryBlue, modifier = Modifier.size(20.dp)) },
                     singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(),
                     colors = dialogTextFieldColors())
-                OutlinedTextField(value = allergies, onValueChange = { allergies = it },
-                    label = { Text("Alergias conocidas (opcional)") }, placeholder = { Text("Ej: penicilina, ibuprofeno") },
-                    leadingIcon = { Icon(Icons.Outlined.Warning, null, tint = PatColors.ErrorRed.copy(alpha = 0.6f), modifier = Modifier.size(20.dp)) },
-                    singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth(),
-                    colors = dialogTextFieldColors())
             }
         },
         confirmButton = {
-            Button(onClick = { onConfirm(name, code, allergies) },
+            Button(onClick = { onConfirm(name, code, "") },
                 enabled = name.isNotBlank() && code.isNotBlank(),
                 shape   = RoundedCornerShape(12.dp),
                 colors  = ButtonDefaults.buttonColors(

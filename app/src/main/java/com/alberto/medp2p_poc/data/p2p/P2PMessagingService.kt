@@ -49,6 +49,7 @@ import io.netty.channel.ChannelInboundHandlerAdapter
 import io.netty.handler.codec.LineBasedFrameDecoder
 import io.netty.handler.codec.string.StringDecoder
 import io.netty.util.CharsetUtil
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -145,7 +146,10 @@ class P2PMessagingService(
     private val _solicitudes = MutableStateFlow<List<SolicitudVinculacion>>(emptyList())
     val solicitudesVinculacion: StateFlow<List<SolicitudVinculacion>> = _solicitudes.asStateFlow()
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Un error en una tarea de red (por ejemplo, la base de datos ya bloqueada al cerrar
+    // sesión) se registra y se descarta, en lugar de cerrar la aplicación
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO +
+        CoroutineExceptionHandler { _, e -> Log.e(TAG, "[SERVICIO] Error no controlado: ${e.message}", e) })
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val keyVault = KeyVaultManager(context.applicationContext)
     private val relayPeerId = PeerId.fromBase58(RELAY_ADDRESS.substringAfterLast("/"))
@@ -545,8 +549,7 @@ class P2PMessagingService(
             encolar(emisor, r.tipo, json.encodeToString(RegistroFirmado(r.tipo, r.autorPeerId, r.contenido, r.firma)))
         }
         if (historial.isNotEmpty()) Log.i(TAG, "[SYNC] ${historial.size} registros encolados para el nuevo cuidador")
-        // Y sus alergias, que mantiene el propio paciente (si no ha puesto ninguna,
-        // se respetan las que el cuidador anotó al vincular)
+        // Y sus alergias, que mantiene solo el propio paciente (RF-19)
         if (dbHelper.obtenerPerfil(ownerPeerId)?.alergias.orEmpty().isNotBlank())
             encolar(emisor, TipoMensaje.PERFIL_PACIENTE, perfilPropio())
     }

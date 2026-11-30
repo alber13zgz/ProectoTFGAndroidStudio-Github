@@ -249,7 +249,7 @@ fun ProfileScreen(
                 Text(
                     "Se borrarán de este móvil tu identidad, tus claves y todos los datos de pautas y tomas. " +
                         (if (esPaciente) "Tus cuidadores conectados recibirán un aviso y dejarán de recibir tus datos. "
-                         else "Tus pacientes conectados recibirán un aviso de que dejas de atenderlos. ") +
+                         else "Tus pacientes vinculados que estén conectados recibirán un aviso y dejarán de aceptar tus registros. ") +
                         "Los datos que ya estén en otros móviles no se pueden borrar desde aquí. No se puede deshacer.",
                     fontSize = 14.sp, lineHeight = 20.sp, color = ProfileColors.TextPrimary
                 )

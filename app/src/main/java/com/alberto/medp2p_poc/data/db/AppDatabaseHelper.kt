@@ -271,7 +271,7 @@ class AppDatabaseHelper private constructor(private val context: Context) :
      * confirma el aviso, porque hace falta para cifrarlo.
      */
     /**
-     * CUIDADOR: deja de atender a un paciente. Se borra del directorio y también
+     * CUIDADOR: se desvincula de un paciente. Se borra del directorio y también
      * todo su historial de este móvil (pautas, tomas, eventos y notas): el
      * cuidador ya no debe conservar datos de salud de ese paciente (RGPD). El
      * historial del paciente se conserva en su propio dispositivo.
@@ -623,7 +623,7 @@ class AppDatabaseHelper private constructor(private val context: Context) :
         }.distinct().sorted()
     }
 
-    /** Dosis previstas registradas más de una vez (sin contar anuladas): posible sobredosificación. */
+    /** Dosis previstas registradas más de una vez (sin contar anuladas): posible dosis duplicada. */
     fun obtenerConflictosDosis(ownerPeerId: String, desde: Long): List<ConflictoDosis> = consulta(
         """SELECT t.pautaId, t.pacientePeerId, p.medicacion, t.dosisProgramada, COUNT(*) FROM toma t
            JOIN pauta p ON p.id = t.pautaId

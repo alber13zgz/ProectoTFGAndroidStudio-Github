@@ -119,7 +119,7 @@ fun PantallaDashboardClinico(
             ) {
                 MetricCard(
                     icon = Icons.Outlined.People,
-                    label = "Pacientes\nactivos",
+                    label = "Pacientes\nvinculados",
                     value = "${data.patientCount}",
                     backgroundColor = DashColors.CountCardBlue,
                     iconTint = DashColors.PrimaryBlue,
@@ -142,7 +142,7 @@ fun PantallaDashboardClinico(
 
             com.alberto.medp2p_poc.ui.comun.AvisoHoraAutomatica(Modifier.padding(bottom = 16.dp))
 
-            // Posible sobredosificación: la misma dosis prevista registrada más de una vez
+            // Dosis registrada dos veces: la misma dosis prevista registrada más de una vez
             val conflictos by viewModel.conflictosDosis.collectAsStateWithLifecycle()
             if (conflictos.isNotEmpty()) {
                 ConflictosDosisCard(conflictos = conflictos, pacientes = pacientes)
@@ -616,7 +616,7 @@ internal fun ConflictosDosisCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Outlined.WarningAmber, null, Modifier.size(22.dp), tint = DashColors.ErrorRed)
                 Spacer(Modifier.width(8.dp))
-                Text("Posible sobredosificación", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = DashColors.ErrorRed)
+                Text("Dosis registrada dos veces", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = DashColors.ErrorRed)
             }
             Spacer(Modifier.height(6.dp))
             conflictos.forEach { c ->
@@ -785,7 +785,7 @@ internal fun AlertaMedicacionCard(
                     }
 
                     Divider(color = DashColors.DividerLight, modifier = Modifier.padding(vertical = 8.dp))
-                    Text("Registro clínico (opcional)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("Observaciones (opcional)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
 
                     OutlinedTextField(
                         value = temperaturaText,

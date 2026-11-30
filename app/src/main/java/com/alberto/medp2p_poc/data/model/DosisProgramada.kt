@@ -59,7 +59,7 @@ object DosisProgramada {
  */
 data class AlertaDosis(val pauta: Pauta, val dosisProgramada: Long, val omitida: Boolean = false)
 
-/** Misma dosis prevista registrada más de una vez: posible sobredosificación. */
+/** Misma dosis prevista registrada más de una vez: posible dosis duplicada. */
 data class ConflictoDosis(
     val pautaId: String,
     val pacientePeerId: String,

@@ -704,7 +704,7 @@ private fun SuccessCard(displayName: String) {
             )
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "Tu entorno clinico esta preparado.\nConectando con la red segura...",
+                text = "Todo listo.\nConectando con la red segura...",
                 fontSize = 13.sp,
                 color = ClinicalColors.TextSecondary,
                 textAlign = TextAlign.Center,

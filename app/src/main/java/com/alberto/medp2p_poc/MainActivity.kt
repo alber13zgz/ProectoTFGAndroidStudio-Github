@@ -96,7 +96,12 @@ class MainActivity : ComponentActivity() {
                             userRole           = session.role,
                             userName           = session.displayName,
                             dashboardViewModel = dashboardViewModel,
-                            onCerrarSesion     = { authViewModel.logout() },
+                            // Primero se detiene la red y después se bloquean los datos,
+                            // para que ninguna tarea de red intente usarlos ya bloqueados
+                            onCerrarSesion     = {
+                                dashboardViewModel.shutdown()
+                                authViewModel.logout()
+                            },
                             onCuentaEliminada  = { authViewModel.borrarCuentaLocal() }
                         )
                     }

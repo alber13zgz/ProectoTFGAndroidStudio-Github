@@ -68,7 +68,7 @@ object Recordatorios {
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
         val esCuidador = prefs(ctx).getBoolean(CLAVE_CUIDADOR, true)
-        val texto = if (esCuidador) "Uno de tus pacientes tiene una dosis prevista ahora."
+        val texto = if (esCuidador) "Hay una dosis prevista ahora."
                     else "Tienes una dosis prevista ahora."
         val abrir = PendingIntent.getActivity(ctx, 0,
             Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),

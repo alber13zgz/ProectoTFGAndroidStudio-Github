@@ -74,7 +74,7 @@ fun ClinicalAppNavigation(
     }
 
     // Política de conflicto: si la dosis prevista ya consta como dada, no se registra
-    // otra toma sin una confirmación explícita (riesgo de sobredosificación)
+    // otra toma sin una confirmación explícita (riesgo de dar la dosis dos veces)
     var dosisYaRegistrada by remember { mutableStateOf<com.alberto.medp2p_poc.ui.dashboard.DosisYaRegistrada?>(null) }
     LaunchedEffect(Unit) {
         dashboardViewModel.dosisYaRegistrada.collect { dosisYaRegistrada = it }
@@ -86,7 +86,7 @@ fun ClinicalAppNavigation(
             title = { Text("Esta dosis ya está registrada", fontWeight = FontWeight.Bold, color = Color(0xFFC62828)) },
             text = {
                 Text("La dosis de ${d.alerta.pauta.medicacion} de las ${hora(d.alerta.dosisProgramada)} ya la " +
-                    "registró ${d.quien} el ${hora(d.cuando)}.\n\nVolver a darla puede suponer una sobredosis. " +
+                    "registró ${d.quien} el ${hora(d.cuando)}.\n\nSi la vuelves a dar, el paciente tomaría la misma dosis dos veces. " +
                     "Registra otra toma solo si estás seguro de que el paciente la ha tomado de nuevo; quedará " +
                     "marcada como dosis duplicada para todos los cuidadores.")
             },

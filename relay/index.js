@@ -14,7 +14,6 @@ import { tcp } from '@libp2p/tcp'
 import { noise } from '@chainsafe/libp2p-noise'
 import { yamux } from '@chainsafe/libp2p-yamux'
 import { mplex } from '@libp2p/mplex'
-import { circuitRelayServer } from '@libp2p/circuit-relay-v2'
 import { identify } from '@libp2p/identify'
 import { createEd25519PeerId, createFromJSON } from '@libp2p/peer-id-factory'
 import { toString as uint8ArrayToString } from 'uint8arrays/to-string'
@@ -79,8 +78,8 @@ const node = await createLibp2p({
   connectionEncryption: [noise()],
   streamMuxers: [yamux(), mplex()],
   services: {
-    identify: identify(),
-    relay: circuitRelayServer({ reservations: { maxReservations: 128 } })
+    // Solo identify: el relay no ofrece Circuit Relay v2, que la app no usa
+    identify: identify()
   }
 })
 

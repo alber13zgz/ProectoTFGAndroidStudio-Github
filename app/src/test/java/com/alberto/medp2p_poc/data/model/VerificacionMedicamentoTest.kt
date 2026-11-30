@@ -26,4 +26,24 @@ class VerificacionMedicamentoTest {
         assertFalse(VerificacionMedicamento.coincide("Vitamina D", "OMEPRAZOL 20 mg capsulas"))
         assertFalse(VerificacionMedicamento.coincide("", "PARACETAMOL"))
     }
+
+    // El laboratorio no cuenta: la misma marca de laboratorio fabrica medicamentos distintos
+    @Test
+    fun mismoLaboratorioDistintoMedicamento_noCoincide() {
+        assertFalse(VerificacionMedicamento.coincide("PARACETAMOL CINFA 500 mg comprimidos EFG", "IBUPROFENO CINFA 600 mg comprimidos"))
+        assertFalse(VerificacionMedicamento.coincide("Omeprazol Normon", "PANTOPRAZOL NORMON 40 mg"))
+    }
+
+    // El mismo principio activo de otro laboratorio sí es la caja correcta
+    @Test
+    fun mismoMedicamentoOtroLaboratorio_coincide() {
+        assertTrue(VerificacionMedicamento.coincide("PARACETAMOL CINFA 500 mg comprimidos EFG", "PARACETAMOL NORMON 500 mg comprimidos"))
+    }
+
+    // Las letras sueltas también cuentan: vitamina D no es vitamina B12
+    @Test
+    fun letrasCortas_distinguenVariantes() {
+        assertTrue(VerificacionMedicamento.coincide("Vitamina D", "VITAMINA D3 KERN 1000 UI"))
+        assertFalse(VerificacionMedicamento.coincide("Vitamina D", "VITAMINA B12 NORMON"))
+    }
 }

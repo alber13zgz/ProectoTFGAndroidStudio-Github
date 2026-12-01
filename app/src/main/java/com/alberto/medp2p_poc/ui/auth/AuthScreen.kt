@@ -211,11 +211,6 @@ private fun AuthHeader() {
             fontWeight = FontWeight.Bold,
             color = ClinicalColors.TextOnPrimary
         )
-        Text(
-            text = "Salud conectada, datos protegidos",
-            fontSize = 14.sp,
-            color = ClinicalColors.TextOnPrimary.copy(alpha = 0.8f)
-        )
     }
 }
 
@@ -346,7 +341,6 @@ private fun RegistrationCard(
                 RoleCard(
                     icon = Icons.Outlined.MedicalServices,
                     label = "Cuidador",
-                    subtitle = "Administro la medicación",
                     isSelected = selectedRole == UserRole.CUIDADOR,
                     onClick = { selectedRole = UserRole.CUIDADOR },
                     modifier = Modifier.weight(1f)
@@ -354,7 +348,6 @@ private fun RegistrationCard(
                 RoleCard(
                     icon = Icons.Outlined.Person,
                     label = "Paciente",
-                    subtitle = "Recibo la medicación",
                     isSelected = selectedRole == UserRole.PACIENTE,
                     onClick = { selectedRole = UserRole.PACIENTE },
                     modifier = Modifier.weight(1f)
@@ -729,7 +722,6 @@ private fun SuccessCard(displayName: String) {
 private fun RoleCard(
     icon: ImageVector,
     label: String,
-    subtitle: String,
     isSelected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -772,7 +764,6 @@ private fun RoleCard(
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                 color = if (isSelected) ClinicalColors.PrimaryBlue else ClinicalColors.TextPrimary
             )
-            Text(text = subtitle, fontSize = 11.sp, color = ClinicalColors.TextSecondary)
         }
     }
 }

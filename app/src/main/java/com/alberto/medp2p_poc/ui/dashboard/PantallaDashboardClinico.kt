@@ -441,7 +441,6 @@ private fun ManualLinkDialog(
 ) {
     var name by remember { mutableStateOf("") }
     var peerId by remember { mutableStateOf(initialPeerId) }
-    var allergies by remember { mutableStateOf("") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -465,14 +464,11 @@ private fun ManualLinkDialog(
                 OutlinedTextField(value = peerId, onValueChange = { peerId = it },
                     label = { Text("Código de vinculación del paciente") }, placeholder = { Text("Pega aquí el código") },
                     singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = allergies, onValueChange = { allergies = it },
-                    label = { Text("Alergias (opcional)") }, singleLine = true,
-                    shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(name, peerId, allergies) },
+                onClick = { onConfirm(name, peerId, "") },
                 enabled = name.isNotBlank() && peerId.isNotBlank(),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = DashColors.PrimaryBlue),
